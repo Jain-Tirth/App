@@ -1,6 +1,9 @@
 import { useState } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { LoginPage } from './pages/LoginPage';
+import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
+import { ResetPasswordPage } from './pages/ResetPasswordPage';
+import { PASSWORD_CHANGED_NOTICE } from './errors/messages';
 import { Dashboard } from './pages/Dashboard';
 import { ReviewPage } from './pages/ReviewPage';
 import { InterestCooldownPage } from './pages/InterestCooldownPage';
@@ -13,7 +16,10 @@ export default function App() {
     localStorage.getItem('admin_name') ?? '',
   );
 
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
+
   function handleLogin(nextToken: string, nextAdminName: string) {
+    setLoginNotice(null);
     localStorage.setItem('admin_access_token', nextToken);
     localStorage.setItem('admin_name', nextAdminName);
     setToken(nextToken);
@@ -27,6 +33,12 @@ export default function App() {
     setAdminName('');
   }
 
+  // A reset ends every session, so this device must not keep a token the server has killed.
+  function handlePasswordReset() {
+    handleLogout();
+    setLoginNotice(PASSWORD_CHANGED_NOTICE);
+  }
+
   return (
     <Routes>
       <Route
@@ -35,10 +47,12 @@ export default function App() {
           token ? (
             <Navigate to="/" replace />
           ) : (
-            <LoginPage onLogin={handleLogin} />
+            <LoginPage onLogin={handleLogin} notice={loginNotice} />
           )
         }
       />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage onReset={handlePasswordReset} />} />
       <Route
         path="/"
         element={

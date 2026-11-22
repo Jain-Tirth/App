@@ -1,4 +1,5 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -7,9 +8,15 @@ import { Shield, ArrowRight, Lock, Mail, AlertCircle } from 'lucide-react';
 
 interface LoginPageProps {
   onLogin: (token: string, name: string) => void;
+  /** A one-off message shown above the form, for example after a password change. */
+  notice?: string | null;
 }
 
-export function LoginPage({ onLogin }: LoginPageProps) {
+export function LoginPage({ onLogin, notice = null }: LoginPageProps) {
+  const emailRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (notice) emailRef.current?.focus();
+  }, [notice]);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -55,6 +62,16 @@ export function LoginPage({ onLogin }: LoginPageProps) {
 
           <form onSubmit={handleSubmit}>
             <CardContent className="space-y-4 pt-2">
+              {notice ? (
+                <p
+                  role="status"
+                  data-testid="login-notice"
+                  className="rounded-md border border-neutral-700 bg-neutral-900/90 p-3 text-xs text-neutral-200"
+                >
+                  {notice}
+                </p>
+              ) : null}
+
               {error ? (
                 <div className="flex items-center gap-2 rounded-md border border-neutral-700 bg-neutral-900/90 p-3 text-xs text-neutral-200">
                   <AlertCircle className="h-4 w-4 shrink-0 text-white" />
@@ -69,6 +86,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                 <div className="relative">
                   <Mail className="absolute left-3 top-3 h-4 w-4 text-neutral-500" />
                   <Input
+                    ref={emailRef}
                     className="pl-9"
                     placeholder="admin@dhobimatrimony.com"
                     type="email"
@@ -97,6 +115,16 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                   />
                 </div>
               </div>
+
+              <p className="text-right text-sm">
+                <Link
+                  to="/forgot-password"
+                  data-testid="login-to-forgot"
+                  className="font-medium text-white underline underline-offset-4"
+                >
+                  Forgot password?
+                </Link>
+              </p>
             </CardContent>
 
             <CardFooter className="pt-2">

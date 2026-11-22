@@ -16,6 +16,8 @@ import type { LoginResponse, ProfileResponse, ProfileReviewStatus } from './type
 import { LandingPage } from './pages/LandingPage';
 import { OtpPage } from './pages/OtpPage';
 import { LoginPage } from './pages/LoginPage';
+import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
+import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { SignupPage, type OtpContext } from './pages/SignupPage';
 import { KycPage } from './pages/KycPage';
 import { PendingPage } from './pages/PendingPage';
@@ -27,6 +29,7 @@ import { ShortlistsPage } from './pages/ShortlistsPage';
 
 const OTP_CONTEXT_KEY = 'user_otp_context';
 const LOGGED_OUT_EVERYWHERE_NOTICE = 'You have been logged out of all devices.';
+const PASSWORD_CHANGED_NOTICE = 'Your password was changed. Sign in with your new password.';
 
 function readOtpContext(): OtpContext | null {
   try {
@@ -83,6 +86,12 @@ function AppRouter() {
   const handleLoggedOutEverywhere = useCallback(() => {
     clearSession();
     setLoginNotice(LOGGED_OUT_EVERYWHERE_NOTICE);
+  }, [clearSession]);
+
+  // A reset ends every session, so this device must not keep a token the server has killed.
+  const handlePasswordReset = useCallback(() => {
+    clearSession();
+    setLoginNotice(PASSWORD_CHANGED_NOTICE);
   }, [clearSession]);
 
   const loadProfile = useCallback(
@@ -233,6 +242,11 @@ function AppRouter() {
             <LoginPage onLoggedIn={handleAuth} notice={loginNotice} />
           )
         }
+      />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route
+        path="/reset-password"
+        element={<ResetPasswordPage onReset={handlePasswordReset} />}
       />
       <Route
         path="/settings"

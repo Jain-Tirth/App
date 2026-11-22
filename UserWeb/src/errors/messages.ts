@@ -13,6 +13,7 @@
  */
 import { ApiError, isApiError } from '../apiError';
 import { formatRetryDate } from '../lib/interests';
+import { waitMinutesText } from '../lib/passwordReset';
 
 export type ErrorContext =
   | 'register'
@@ -36,6 +37,8 @@ export type ErrorContext =
   | 'settings'
   | 'stepUp'
   | 'export'
+  | 'forgotPassword'
+  | 'resetPassword'
   | 'generic';
 
 export interface FriendlyError {
@@ -69,7 +72,17 @@ const SHORTLIST_NAME_TAKEN_MESSAGE = 'You already have a list with this name.';
 
 const EXPORT_EXPIRED_MESSAGE = 'This download has expired. Request your data again.';
 const EXPORT_NOT_FOUND_MESSAGE = 'That download is not available.';
-const STEP_UP_RATE_LIMITED = 'Too many attempts. Please wait a few minutes before trying again.';
+/** Sentences of the forgot and reset password screens, also used for client-side checks. */
+export const RESET_CODE_FORMAT_MESSAGE = 'Enter the 6 digit code.';
+export const NEW_PASSWORD_LENGTH_MESSAGE = 'Use 8 to 20 characters.';
+export const PASSWORD_MISMATCH_MESSAGE = 'The two passwords do not match.';
+const INVALID_RESET_CODE_MESSAGE =
+  'That code is not correct or has expired. Check the code or request a new one.';
+const PASSWORD_UNCHANGED_MESSAGE = 'Choose a password that is different from your current one.';
+const PASSWORD_RESET_UNAVAILABLE_MESSAGE =
+  'Password reset is not available right now. Please try again later or contact support.';
+const EMAIL_INVALID_MESSAGE = 'Enter a valid email address.';
+const STEP_UP_RATE_LIMITED ='Too many attempts. Please wait a few minutes before trying again.';
 
 const ACCOUNT_CONFLICT =
   'We could not create an account with these details. If you already have an account, please sign in instead.';
@@ -182,6 +195,9 @@ export const CODE_MESSAGES: Record<string, Builder> = {
   ),
   CANNOT_SHORTLIST_SELF: constant('You cannot add your own profile to a shortlist.'),
   STEP_UP_FAILED: constant('That password is not correct.'),
+  INVALID_RESET_CODE: constant(INVALID_RESET_CODE_MESSAGE),
+  PASSWORD_UNCHANGED: constant(PASSWORD_UNCHANGED_MESSAGE),
+  PASSWORD_RESET_UNAVAILABLE: constant(PASSWORD_RESET_UNAVAILABLE_MESSAGE),
   REQUEST_ALREADY_PENDING: constant(
     'You already have an export request waiting. Please use the download button once it is ready.',
   ),
@@ -291,7 +307,31 @@ export const CONTEXT_CODE_MESSAGES: Record<string, string> = {
   'settings:VALIDATION_ERROR': 'That language is not available. Please choose one from the list.',
   'stepUp:RATE_LIMITED': STEP_UP_RATE_LIMITED,
   'stepUp:VALIDATION_ERROR': 'Please enter your password.',
+  'forgotPassword:VALIDATION_ERROR': EMAIL_INVALID_MESSAGE,
 };
+
+const RESET_RATE_LIMITED: Builder = (err) =>
+  `Too many attempts. Please wait ${waitMinutesText(err.retryAfter)} before trying again.`;
+
+/** Context-specific wording that needs the error itself (for example the Retry-After value). */
+export const CONTEXT_CODE_BUILDERS: Record<string, Builder> = {
+  'forgotPassword:RATE_LIMITED': RESET_RATE_LIMITED,
+  'resetPassword:RATE_LIMITED': RESET_RATE_LIMITED,
+};
+
+/** Which sentence the reset form gets for the fields the server's issues named. */
+function resetValidationFields(details: unknown): Record<string, string> {
+  const issues =
+    details && typeof details === 'object' && Array.isArray((details as { issues?: unknown }).issues)
+      ? (details as { issues: unknown[] }).issues
+      : [];
+  const names = issues.map(fieldFromIssue);
+  const fields: Record<string, string> = {};
+  if (names.includes('email')) fields.email = EMAIL_INVALID_MESSAGE;
+  if (names.includes('code')) fields.code = RESET_CODE_FORMAT_MESSAGE;
+  if (names.includes('newPassword')) fields.newPassword = NEW_PASSWORD_LENGTH_MESSAGE;
+  return fields;
+}
 
 /** Which sentence the shortlist name field gets for the issues the server named. */
 function shortlistNameMessage(details: unknown): string {
@@ -358,6 +398,8 @@ function resolveMessage(err: ApiError, context: ErrorContext): string {
   }
   const contextual = CONTEXT_CODE_MESSAGES[`${context}:${err.code}`];
   if (contextual) return contextual;
+  const contextBuild = CONTEXT_CODE_BUILDERS[`${context}:${err.code}`];
+  if (contextBuild) return contextBuild(err);
   const build = CODE_MESSAGES[err.code];
   return build ? build(err) : GENERIC_MESSAGE;
 }
@@ -393,6 +435,10 @@ export function describeError(error: unknown, context: ErrorContext = 'generic')
         fields = { name: shortlistNameMessage(error.details) };
         message = fields.name;
       }
+    } else if (context === 'resetPassword') {
+      fields = resetValidationFields(error.details);
+      const first = Object.values(fields)[0];
+      if (first) message = first;
     } else {
       fields = validationFields(error.details);
       if (Object.keys(fields).length > 0) message = 'Please correct the details marked below.';

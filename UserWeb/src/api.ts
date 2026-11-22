@@ -245,6 +245,19 @@ export const api = {
       ...json({ email, password }),
     });
   },
+  /** Always answers 202 for any email; `resetCode` exists in the development environment only. */
+  forgotPassword(email: string) {
+    return request<{ message: string; resetCode?: string }>('/auth/forgot-password', {
+      method: 'POST',
+      ...json({ email }),
+    });
+  },
+  resetPassword(email: string, code: string, newPassword: string) {
+    return request<{ message: string }>('/auth/reset-password', {
+      method: 'POST',
+      ...json({ email, code, newPassword }),
+    });
+  },
   getMyProfile(token: string) {
     return request<ProfileResponse>('/profiles/me', {}, token);
   },

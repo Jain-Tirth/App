@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import type { LoginResponse } from '../types';
 import { Card } from '../components/Card';
@@ -19,6 +19,12 @@ export function LoginPage({ onLoggedIn, notice = null }: LoginPageProps) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<FriendlyError | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // After a password change the member lands here from another page: focus the first field.
+  const emailRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (notice) emailRef.current?.focus();
+  }, [notice]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -62,6 +68,7 @@ export function LoginPage({ onLoggedIn, notice = null }: LoginPageProps) {
               Email Address
             </label>
             <input
+              ref={emailRef}
               id="login-email"
               data-testid="login-email"
               className="mt-1 w-full rounded-xl border border-brand-border bg-brand-canvas px-4 py-3 text-sm text-brand-charcoal focus:border-brand-primary focus:outline-none"
@@ -88,6 +95,16 @@ export function LoginPage({ onLoggedIn, notice = null }: LoginPageProps) {
               onChange={(event) => setPassword(event.target.value)}
             />
           </div>
+
+          <p className="text-right text-sm">
+            <Link
+              to="/forgot-password"
+              data-testid="login-to-forgot"
+              className="font-semibold text-brand-primary hover:underline"
+            >
+              Forgot password?
+            </Link>
+          </p>
 
           <ErrorNotice error={error} testId="login-error" />
 

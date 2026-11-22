@@ -53,11 +53,33 @@ function errorCodeOf(text: string): string {
   return 'NON_JSON_RESPONSE';
 }
 
+/** The sentences of `details.issues` in a validation error body; used as keys only. */
+function issuesOf(text: string): string[] {
+  try {
+    const body: unknown = JSON.parse(text);
+    const details = body && typeof body === 'object' ? (body as { details?: unknown }).details : null;
+    const issues =
+      details && typeof details === 'object' ? (details as { issues?: unknown }).issues : null;
+    return Array.isArray(issues) ? issues.filter((issue): issue is string => typeof issue === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function retryAfterOf(response: Response): number | null {
+  const value = response.headers?.get?.('retry-after') ?? null;
+  if (!value) return null;
+  const seconds = Number(value);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+}
+
 /**
- * Used by the reopen call only. Failures become an `AdminApiError` with a code
- * and no raw text; the 20 second timeout is the one network policy of this call.
+ * Used by the typed calls (reopen, clear cooldown, password reset). Failures
+ * become an `AdminApiError` with a code and no raw text; the 20 second timeout
+ * is the one network policy of these calls. The token is absent for the
+ * password reset calls, which run before sign in.
  */
-async function requestTyped<T>(path: string, options: RequestInit, token: string): Promise<T> {
+async function requestTyped<T>(path: string, options: RequestInit, token?: string): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REOPEN_TIMEOUT_MS);
   let response: Response;
@@ -65,7 +87,10 @@ async function requestTyped<T>(path: string, options: RequestInit, token: string
     response = await fetch(`${API_BASE}${path}`, {
       ...options,
       signal: controller.signal,
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
     });
   } catch (cause) {
     const aborted = cause instanceof Error && cause.name === 'AbortError';
@@ -76,7 +101,12 @@ async function requestTyped<T>(path: string, options: RequestInit, token: string
 
   const text = await response.text();
   if (!response.ok) {
-    throw new AdminApiError({ code: errorCodeOf(text), status: response.status });
+    throw new AdminApiError({
+      code: errorCodeOf(text),
+      status: response.status,
+      retryAfter: retryAfterOf(response),
+      issues: issuesOf(text),
+    });
   }
   try {
     return JSON.parse(text) as T;
@@ -103,6 +133,19 @@ export const api = {
     return request<AdminLoginResponse>('/admin/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
+    });
+  },
+  /** Always answers 202 for any email; `resetCode` exists in the development environment only. */
+  forgotPassword(email: string) {
+    return requestTyped<{ message: string; resetCode?: string }>('/admin/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  },
+  resetPassword(email: string, code: string, newPassword: string) {
+    return requestTyped<{ message: string }>('/admin/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ email, code, newPassword }),
     });
   },
   getStats(token: string) {
