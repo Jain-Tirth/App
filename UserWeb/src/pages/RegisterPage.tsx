@@ -1,10 +1,14 @@
 import { useState, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
+import { hasErrorCode } from '../apiError';
 import { ErrorNotice, FieldError } from '../components/ErrorNotice';
 import { describeError, type FriendlyError } from '../errors/messages';
 import { ageInYearsUtc, dateOfBirthHint, todayUtc } from '../lib/age';
+import { EMPLOYMENT_TYPE_OPTIONS } from '../lib/discovery';
 import type { ProfileResponse } from '../types';
+import { useFormDraft } from '../pwa/useFormDraft';
+import { userIdFromAccessToken } from '../pwa/tokenUser';
 import { Logo } from '../components/Logo';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -40,6 +44,15 @@ const STEPS = [
   { id: 5, title: 'Family & Partner', icon: Heart, desc: 'About you & expectations' },
 ];
 
+/** The only fields the local draft may hold. No government-ID or document data is ever listed. */
+const WIZARD_DRAFT_FIELDS = {
+  step1: ['gender', 'dateOfBirth', 'heightCm', 'weightKg', 'physicalStatus', 'maritalStatus', 'eatingHabits'],
+  step2: ['religion', 'caste', 'subcaste', 'gothra', 'openToAnySubcaste', 'dosh'],
+  step3: ['country', 'state', 'city'],
+  step4: ['education', 'employmentType', 'occupation', 'incomeCurrency', 'annualIncomeRange'],
+  step5: ['familyStatus', 'aboutMyself', 'lookingFor'],
+} as const;
+
 function cmToFeetInches(cm: number): string {
   if (!cm || isNaN(cm)) return '';
   const totalInches = cm / 2.54;
@@ -59,6 +72,7 @@ export function WizardPage({ token, profile, onProfileUpdate }: WizardPageProps)
   const [step, setStep] = useState(() => initialStep(searchParams.get('step')));
   const [error, setError] = useState<FriendlyError | null>(null);
   const [loading, setLoading] = useState(false);
+  const [lockedInReview, setLockedInReview] = useState(false);
 
   // Step 1: Personal
   const [step1, setStep1] = useState({
@@ -102,6 +116,22 @@ export function WizardPage({ token, profile, onProfileUpdate }: WizardPageProps)
     familyStatus: String(profile?.profile?.additionalDetails?.familyStatus ?? 'Middle Class'),
     aboutMyself: String(profile?.profile?.additionalDetails?.aboutMyself ?? ''),
     lookingFor: String(profile?.profile?.additionalDetails?.lookingFor ?? ''),
+  });
+
+  // Local copy of unsaved step values: keyed by member id, IndexedDB, wiped on logout. Profile fields only.
+  const userId = userIdFromAccessToken(token) ?? profile?.profile?.userId ?? null;
+  const { markSaved } = useFormDraft({
+    formId: 'profile-wizard',
+    userId,
+    values: { step1, step2, step3, step4, step5 },
+    allowed: WIZARD_DRAFT_FIELDS,
+    onRestore: (restored) => {
+      if (restored.step1) setStep1((current) => ({ ...current, ...restored.step1 }) as typeof current);
+      if (restored.step2) setStep2((current) => ({ ...current, ...restored.step2 }) as typeof current);
+      if (restored.step3) setStep3((current) => ({ ...current, ...restored.step3 }) as typeof current);
+      if (restored.step4) setStep4((current) => ({ ...current, ...restored.step4 }) as typeof current);
+      if (restored.step5) setStep5((current) => ({ ...current, ...restored.step5 }) as typeof current);
+    },
   });
 
   const age = useMemo(() => {
@@ -169,6 +199,7 @@ export function WizardPage({ token, profile, onProfileUpdate }: WizardPageProps)
       }
 
       onProfileUpdate(response);
+      markSaved(`step${step}`);
 
       if (step < 5) {
         setStep((current) => current + 1);
@@ -177,9 +208,20 @@ export function WizardPage({ token, profile, onProfileUpdate }: WizardPageProps)
         navigate('/kyc');
       }
     } catch (err) {
+      setLockedInReview(hasErrorCode(err, 'PROFILE_LOCKED_IN_REVIEW'));
       setError(describeError(err, step === 1 ? 'step' : 'profile'));
     } finally {
       setLoading(false);
+    }
+  }
+
+  /** The typed values stay on screen until the refreshed status routes the member to the review screen. */
+  async function openReviewStatus() {
+    try {
+      onProfileUpdate(await api.getMyProfile(token));
+    } catch (err) {
+      setLockedInReview(false);
+      setError(describeError(err, 'profile'));
     }
   }
 
@@ -271,6 +313,17 @@ export function WizardPage({ token, profile, onProfileUpdate }: WizardPageProps)
           <CardContent className="space-y-6">
             {/* A date-of-birth problem is shown next to the field instead. */}
             <ErrorNotice error={serverDobError ? null : error} testId="wizard-error" />
+            {lockedInReview && error ? (
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="wizard-withdraw-to-edit"
+                onClick={() => void openReviewStatus()}
+                className="w-full"
+              >
+                Withdraw to edit
+              </Button>
+            ) : null}
 
             {/* STEP 1: PERSONAL DETAILS */}
             {step === 1 ? (
@@ -569,12 +622,11 @@ export function WizardPage({ token, profile, onProfileUpdate }: WizardPageProps)
                       value={step4.employmentType}
                       onChange={(e) => setStep4({ ...step4, employmentType: e.target.value })}
                     >
-                      <option value="private">Private Sector (Corporate / MNC)</option>
-                      <option value="governmentPsu">Government / PSU Sector</option>
-                      <option value="business">Business / Entrepreneurship</option>
-                      <option value="defence">Defence & Armed Forces</option>
-                      <option value="selfEmployed">Self Employed / Professional</option>
-                      <option value="notWorking">Not Currently Working</option>
+                      {EMPLOYMENT_TYPE_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
 

@@ -126,6 +126,13 @@ export interface ReviewDecision {
   decidedAt: string | null;
 }
 
+export type ProfileReviewStatus =
+  | 'draft'
+  | 'submitted'
+  | 'approved'
+  | 'needsChanges'
+  | 'rejected';
+
 export interface RegisterResponse {
   message: string;
   userId: string;
@@ -175,6 +182,7 @@ export interface ProfileResponse {
       gender: string | null;
       profileCreatedBy: string | null;
       accountStatus: string;
+      profileReviewStatus: ProfileReviewStatus;
       rejectionReason?: string | null;
       reviewDecision?: ReviewDecision | null;
     };
@@ -187,26 +195,93 @@ export interface ProfileResponse {
   completion: ProfileCompletion;
 }
 
-export interface MatchProfile {
-  userId: string;
-  profileUid: string;
-  name: string;
-  gender: string;
-  dateOfBirth: string | null;
+/** Story 6 result card. Carries profileRef only; never an internal id or profileUid. */
+export interface DiscoveryCard {
+  profileRef: string;
+  firstName: string;
+  age: number;
+  city: string | null;
+  religion: string | null;
+  community: string | null;
+  profession: string | null;
+  photoRef: string | null;
+  verified: boolean;
+}
+
+/** Story 6 profile detail. No contact field exists in this phase. */
+export interface ProfileDetail extends DiscoveryCard {
   heightCm: number | null;
   maritalStatus: string | null;
-  religion: string | null;
-  caste: string | null;
-  subcaste: string | null;
-  city: string | null;
+  diet: string | null;
+  spokenLanguages: string[];
+  subcommunity: string | null;
   state: string | null;
   country: string | null;
   education: string | null;
-  occupation: string | null;
   employmentType: string | null;
-  annualIncomeRange: string | null;
   familyStatus: string | null;
   aboutMyself: string | null;
   lookingFor: string | null;
-  photoVerified: boolean;
+}
+
+export interface DiscoverySearchResponse {
+  items: DiscoveryCard[];
+  nextCursor: string | null;
+}
+
+export type InterestStatus = 'pending' | 'accepted' | 'declined' | 'withdrawn';
+export type InterestTab = 'sent' | 'received';
+export type InterestAction = 'accept' | 'decline' | 'withdraw';
+
+/** Result of send, accept, decline and withdraw. */
+export interface InterestView {
+  id: string;
+  status: InterestStatus;
+  canChat: boolean;
+  createdAt: string;
+  respondedAt: string | null;
+}
+
+/** A list row: the other member as a story 6 card, plus the interest. */
+export interface InterestListItem extends InterestView {
+  member: DiscoveryCard;
+}
+
+export interface InterestListResponse {
+  items: InterestListItem[];
+  nextCursor: string | null;
+}
+
+/** Story 8 named shortlist. `profileCount` counts stored memberships, hidden profiles included. */
+export interface Shortlist {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  profileCount: number;
+  createdAt: string;
+}
+
+export interface ShortlistProfilePage {
+  items: DiscoveryCard[];
+  nextCursor: string | null;
+}
+
+/** Story 9. The server also returns profileVisibility; the UI ignores it. */
+export interface AccountSettingsResponse {
+  language: 'en' | 'hi' | 'gu';
+  notifications: Record<string, boolean>;
+  profileVisibility?: string;
+}
+
+export interface ExportRequestAccepted {
+  requestId: string;
+  status: 'pending';
+  expiresAt: string;
+  downloadPath: string;
+}
+
+export interface DeleteRequestAccepted {
+  status: 'pending';
+  requestedAt: string;
+  scheduledPurgeAt: string;
 }

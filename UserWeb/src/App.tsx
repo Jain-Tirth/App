@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
-import { api } from './api';
+import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { api, onAccountDeletionPending, onProfileNotApproved } from './api';
+import { clearAllExportRequests } from './lib/exportRequest';
+import { DeletedPendingPage } from './pages/DeletedPendingPage';
+import { SettingsPage } from './pages/SettingsPage';
 import { hasErrorCode } from './apiError';
+import { resetCache } from './lib/shortlistCache';
+import { PwaStatus } from './components/PwaStatus';
+import { clearPwaUserData } from './pwa/clearUserData';
+import { routeForStatus } from './lib/profileStatus';
 import { ConsentGate } from './components/ConsentPanels';
 import { ErrorNotice } from './components/ErrorNotice';
 import { describeError, type FriendlyError } from './errors/messages';
-import type { KycStatus, KycVerification, LoginResponse, ProfileResponse } from './types';
+import type { LoginResponse, ProfileResponse, ProfileReviewStatus } from './types';
 import { LandingPage } from './pages/LandingPage';
 import { OtpPage } from './pages/OtpPage';
 import { LoginPage } from './pages/LoginPage';
@@ -14,11 +21,12 @@ import { KycPage } from './pages/KycPage';
 import { PendingPage } from './pages/PendingPage';
 import { WizardPage } from './pages/RegisterPage';
 import { AppPage } from './pages/AppPage';
+import { ProfileDetailPage } from './pages/ProfileDetailPage';
+import { InterestsPage } from './pages/InterestsPage';
+import { ShortlistsPage } from './pages/ShortlistsPage';
 
 const OTP_CONTEXT_KEY = 'user_otp_context';
-
-/** Statuses from which the member may wait on the review screen. */
-const SUBMITTED_KYC: KycStatus[] = ['needsReview', 'changesNeeded', 'failed', 'approved'];
+const LOGGED_OUT_EVERYWHERE_NOTICE = 'You have been logged out of all devices.';
 
 function readOtpContext(): OtpContext | null {
   try {
@@ -49,18 +57,33 @@ function AppRouter() {
   const [loadingInitial, setLoadingInitial] = useState(Boolean(accessToken));
   const [loadError, setLoadError] = useState<FriendlyError | null>(null);
   const [otpContext, setOtpContext] = useState<OtpContext | null>(readOtpContext);
-  const [kyc, setKyc] = useState<KycVerification | null>(null);
-  const [kycChecked, setKycChecked] = useState(false);
+
+  const [deletion, setDeletion] = useState<{ purgeAt: string | null } | null>(null);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
+  const navigate = useNavigate();
 
   const clearSession = useCallback(() => {
     localStorage.removeItem('user_access_token');
     localStorage.removeItem('user_refresh_token');
+    clearAllExportRequests();
+    resetCache();
+    clearPwaUserData();
     setAccessToken(null);
     setRefreshToken(null);
     setProfile(null);
-    setKyc(null);
-    setKycChecked(false);
+    setDeletion(null);
   }, []);
+
+  // Any call answering 403 ACCOUNT_DELETION_PENDING sends the app to the deleted-pending screen.
+  useEffect(() => {
+    onAccountDeletionPending((purgeAt) => setDeletion({ purgeAt }));
+    return () => onAccountDeletionPending(null);
+  }, []);
+
+  const handleLoggedOutEverywhere = useCallback(() => {
+    clearSession();
+    setLoginNotice(LOGGED_OUT_EVERYWHERE_NOTICE);
+  }, [clearSession]);
 
   const loadProfile = useCallback(
     async (token: string) => {
@@ -71,6 +94,8 @@ function AppRouter() {
       } catch (err) {
         if (hasErrorCode(err, 'UNAUTHORIZED')) {
           clearSession();
+        } else if (hasErrorCode(err, 'ACCOUNT_DELETION_PENDING')) {
+          // The api layer already switched the app to the deleted-pending screen.
         } else {
           setLoadError(describeError(err, 'profile'));
         }
@@ -90,40 +115,26 @@ function AppRouter() {
     }
   }, [accessToken, loadProfile]);
 
-  const accountStatus = profile?.profile?.user?.accountStatus;
-  const isApproved = accountStatus === 'active';
+  // The status only ever comes from GET /profiles/me. A member with no profile row yet is a draft.
+  const reviewStatus: ProfileReviewStatus = profile?.profile?.user?.profileReviewStatus ?? 'draft';
   const isProfileComplete =
     Boolean(profile?.profile) && (profile?.completion?.completedSteps ?? 0) >= 5;
 
-  // Once the profile is complete and not yet approved, the review step also needs the KYC case.
+  // Any API answer of PROFILE_NOT_APPROVED means the status moved: refresh it, and the routes redirect.
   useEffect(() => {
-    if (!accessToken || !isProfileComplete || isApproved || kycChecked) return;
-    let cancelled = false;
-    api
-      .getKycVerification(accessToken)
-      .then((verification) => {
-        if (!cancelled) setKyc(verification);
-      })
-      .catch((err: unknown) => {
-        // A missing case means the member has not started; other failures are reported by the KYC page.
-        if (!cancelled && !hasErrorCode(err, 'VERIFICATION_NOT_FOUND')) setKyc(null);
-      })
-      .finally(() => {
-        if (!cancelled) setKycChecked(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [accessToken, isProfileComplete, isApproved, kycChecked]);
+    if (!accessToken) return;
+    onProfileNotApproved(() => void loadProfile(accessToken));
+    return () => onProfileNotApproved(null);
+  }, [accessToken, loadProfile]);
 
   function handleAuth(response: LoginResponse) {
     localStorage.setItem('user_access_token', response.tokens.accessToken);
     localStorage.setItem('user_refresh_token', response.tokens.refreshToken);
     sessionStorage.removeItem(OTP_CONTEXT_KEY);
     setOtpContext(null);
+    setLoginNotice(null);
     // Hold the router on a spinner until the profile arrives, so the member lands on the right step.
     setLoadingInitial(true);
-    setKycChecked(false);
     setAccessToken(response.tokens.accessToken);
     setRefreshToken(response.tokens.refreshToken);
   }
@@ -133,15 +144,34 @@ function AppRouter() {
     setOtpContext(context);
   }
 
-  const handleKycChange = useCallback((verification: KycVerification | null) => {
-    setKyc(verification);
-    setKycChecked(true);
-  }, []);
-
-  const kycSubmitted = kyc !== null && SUBMITTED_KYC.includes(kyc.status);
-
   function member(token: string, page: ReactNode) {
     return <ConsentGate token={token}>{page}</ConsentGate>;
+  }
+
+  // A pending deletion owns every route: one screen with the purge date and the cancel option.
+  if (accessToken && deletion) {
+    return (
+      <Routes>
+        <Route
+          path="/account-deletion"
+          element={
+            <DeletedPendingPage
+              token={accessToken}
+              purgeAt={deletion.purgeAt}
+              onLogout={clearSession}
+              onCancelled={() => {
+                setDeletion(null);
+                setLoadError(null);
+                setLoadingInitial(true);
+                void loadProfile(accessToken);
+                navigate('/app', { replace: true });
+              }}
+            />
+          }
+        />
+        <Route path="*" element={<Navigate to="/account-deletion" replace />} />
+      </Routes>
+    );
   }
 
   if (loadingInitial) {
@@ -171,7 +201,9 @@ function AppRouter() {
     );
   }
 
-  const nextStepPath = isApproved ? '/app' : isProfileComplete ? '/pending' : '/register';
+  const nextStepPath = routeForStatus(reviewStatus);
+  // Members edit their profile and verification while a draft or when changes were requested.
+  const mayEdit = reviewStatus === 'draft' || reviewStatus === 'needsChanges';
 
   return (
     <Routes>
@@ -195,16 +227,43 @@ function AppRouter() {
       <Route
         path="/login"
         element={
-          accessToken ? <Navigate to={nextStepPath} replace /> : <LoginPage onLoggedIn={handleAuth} />
+          accessToken ? (
+            <Navigate to={nextStepPath} replace />
+          ) : (
+            <LoginPage onLoggedIn={handleAuth} notice={loginNotice} />
+          )
+        }
+      />
+      <Route
+        path="/settings"
+        element={
+          accessToken ? (
+            member(
+              accessToken,
+              <SettingsPage
+                token={accessToken}
+                userId={profile?.profile?.userId ?? profile?.profile?.user?.id ?? 'member'}
+                onLogout={clearSession}
+                onLoggedOutEverywhere={handleLoggedOutEverywhere}
+                onDeletionScheduled={(purgeAt) => setDeletion({ purgeAt })}
+              />,
+            )
+          ) : (
+            <Navigate to="/login" replace />
+          )
         }
       />
       <Route
         path="/register"
         element={
           accessToken ? (
-            member(
-              accessToken,
-              <WizardPage token={accessToken} profile={profile} onProfileUpdate={setProfile} />,
+            mayEdit ? (
+              member(
+                accessToken,
+                <WizardPage token={accessToken} profile={profile} onProfileUpdate={setProfile} />,
+              )
+            ) : (
+              <Navigate to={nextStepPath} replace />
             )
           ) : (
             <Navigate to="/login" replace />
@@ -215,14 +274,19 @@ function AppRouter() {
         path="/kyc"
         element={
           accessToken ? (
-            isApproved ? (
-              <Navigate to="/app" replace />
+            !mayEdit ? (
+              <Navigate to={nextStepPath} replace />
             ) : !isProfileComplete ? (
               <Navigate to="/register" replace />
             ) : (
               member(
                 accessToken,
-                <KycPage token={accessToken} onKycChange={handleKycChange} onLogout={clearSession} />,
+                <KycPage
+                  token={accessToken}
+                  reviewStatus={reviewStatus}
+                  onProfileUpdate={setProfile}
+                  onLogout={clearSession}
+                />,
               )
             )
           ) : (
@@ -234,19 +298,14 @@ function AppRouter() {
         path="/pending"
         element={
           accessToken ? (
-            isApproved ? (
-              <Navigate to="/app" replace />
-            ) : !isProfileComplete ? (
-              <Navigate to="/register" replace />
-            ) : !kycChecked ? (
-              <Spinner label="Checking your verification..." />
-            ) : !kycSubmitted ? (
-              <Navigate to="/kyc" replace />
+            reviewStatus === 'draft' || reviewStatus === 'approved' ? (
+              <Navigate to={nextStepPath} replace />
             ) : (
               member(
                 accessToken,
                 <PendingPage
                   token={accessToken}
+                  status={reviewStatus}
                   profile={profile}
                   onProfileUpdate={setProfile}
                   onLogout={clearSession}
@@ -262,7 +321,7 @@ function AppRouter() {
         path="/app"
         element={
           accessToken ? (
-            isApproved ? (
+            reviewStatus === 'approved' ? (
               member(
                 accessToken,
                 <AppPage
@@ -280,11 +339,58 @@ function AppRouter() {
           )
         }
       />
+      <Route
+        path="/profile/:profileRef"
+        element={
+          accessToken ? (
+            reviewStatus === 'approved' ? (
+              member(accessToken, <ProfileDetailPage token={accessToken} onLogout={clearSession} />)
+            ) : (
+              <Navigate to={nextStepPath} replace />
+            )
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/interests"
+        element={
+          accessToken ? (
+            reviewStatus === 'approved' ? (
+              member(accessToken, <InterestsPage token={accessToken} onLogout={clearSession} />)
+            ) : (
+              <Navigate to={nextStepPath} replace />
+            )
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/shortlists"
+        element={
+          accessToken ? (
+            reviewStatus === 'approved' ? (
+              member(accessToken, <ShortlistsPage token={accessToken} onLogout={clearSession} />)
+            ) : (
+              <Navigate to={nextStepPath} replace />
+            )
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );
 }
 
 export default function App() {
-  return <AppRouter />;
+  return (
+    <>
+      <PwaStatus />
+      <AppRouter />
+    </>
+  );
 }

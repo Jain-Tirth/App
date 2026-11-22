@@ -16,6 +16,12 @@ tags:
     description: Registration, OTP and sessions
   - name: Profiles
     description: Member profile steps
+  - name: Discovery
+    description: Approved-only recommendations, search and profile detail
+  - name: Shortlists
+    description: Private named shortlists of approved profiles
+  - name: Account
+    description: Account settings, logout everywhere, data export and account deletion
 security:
   - bearerAuth: []
 paths:
@@ -295,11 +301,15 @@ paths:
   /profiles/matches:
     get:
       tags: [Profiles]
-      summary: Active matches (approved members only)
+      summary: Legacy list of visible members (approved members only)
+      deprecated: true
       description: |
-        Discovery and engagement endpoints are gated on the server. While the
-        member's `profileReviewStatus` is not `approved` the answer is 403
-        `PROFILE_NOT_APPROVED` with `details.status` set to the current status.
+        Kept for existing clients; use `GET /discovery/search`. It serves the
+        first page (up to 50) of the same search, with the same hard filters and
+        the same cards (no `profileUid`, no internal id, no date of birth).
+        While the member's `profileReviewStatus` is not `approved` the answer is
+        403 `PROFILE_NOT_APPROVED` with `details.status` set to the current
+        status.
       security:
         - bearerAuth: []
       responses:
@@ -309,6 +319,14 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [total, matches]
+                properties:
+                  total:
+                    type: integer
+                  matches:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DiscoveryCard'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -324,6 +342,155 @@ paths:
                     message: Your profile must be approved before you can use this feature.
                     details: { status: submitted }
                     requestId: 7d0c6c3e-0f0b-4b0e-9f5e-2f1f3f2f1a22
+  /discovery/recommendations:
+    get:
+      tags: [Discovery]
+      summary: Today's recommendations (approved members only)
+      description: |
+        At most `DAILY_RECOMMENDATIONS` (default 9) distinct approved profiles
+        per member per UTC day. The set is fixed on the first call of the day and
+        is the same on later calls; a profile hidden or no longer approved
+        afterwards is dropped. A member with no candidate gets `items: []` and
+        200. The same hard filters as search apply (self, hidden, blocked, not
+        approved, under the age gate, same gender).
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Today's recommendations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 9
+                    items:
+                      $ref: '#/components/schemas/DiscoveryCard'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ProfileNotApproved'
+  /discovery/search:
+    get:
+      tags: [Discovery]
+      summary: Search approved members (cursor pagination)
+      description: |
+        Newest profiles first. Hard filters (approved only, never the caller,
+        never a profile the caller hid, never blocked, never under the age gate,
+        opposite gender) run in the database query. Unknown query parameters are
+        rejected with 400 `VALIDATION_ERROR`; there is no age or height filter
+        and no profile-ID search. There is no rate limit on this endpoint.
+        `nextCursor` is opaque; a malformed or tampered one answers 400
+        `INVALID_CURSOR`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 512 }
+        - name: sort
+          in: query
+          required: false
+          schema: { type: string, enum: [newest], default: newest }
+        - name: maritalStatus
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [neverMarried, widower, awaitingDivorce, divorced]
+        - name: religion
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 50 }
+        - name: community
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 100 }
+        - name: state
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 100 }
+        - name: city
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 100 }
+        - name: diet
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [vegetarian, nonVegetarian, eggetarian]
+      responses:
+        '200':
+          description: One page of result cards
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DiscoveryCard'
+                  nextCursor:
+                    type: [string, 'null']
+                    description: Null on the last page.
+        '400':
+          description: |
+            `VALIDATION_ERROR` (unknown parameter, `limit` out of 1..50, bad
+            filter value, `sort` not allowed) or `INVALID_CURSOR`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ProfileNotApproved'
+  /profiles/{profileRef}:
+    get:
+      tags: [Discovery]
+      summary: Profile detail by opaque profileRef (approved members only)
+      description: |
+        Full detail of an approved, visible profile. Contact fields are never
+        returned in this phase and `profileUid` is never exposed. An unknown or
+        malformed ref, a profile that is not approved, one the caller hid, and
+        the caller's own all answer the same 404 `PROFILE_NOT_FOUND`. A
+        successful read records at most one profile view per viewer, target and
+        UTC day.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: profileRef
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9a-f]{32}$' }
+      responses:
+        '200':
+          description: The profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ProfileNotApproved'
+        '404':
+          description: '`PROFILE_NOT_FOUND`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /kyc/verification:
     post:
       tags: [KYC]
@@ -751,7 +918,7 @@ paths:
         /profiles/submit` again with the earlier data kept. `reasonCode` is
         required (any of the eleven codes; 400 `INVALID_REASON_CODE` otherwise).
         `notes` is at most 500 characters. Exactly one audit row is written
-        (action `REOPEN_PROFILE`). From any other status the answer is 409
+        (action `reopen`, statusBefore `rejected`, statusAfter `needsChanges`). From any other status the answer is 409
         `INVALID_STATUS_TRANSITION` and nothing is written. `status`,
         `accountStatus`, `profileReviewStatus` and `adminId` in the body are 400.
       security:
@@ -777,6 +944,666 @@ paths:
           $ref: '#/components/responses/AdminNotFound'
         '409':
           $ref: '#/components/responses/AdminInvalidTransition'
+  /interests:
+    post:
+      tags: [Interests]
+      summary: Send an interest (approved members only)
+      description: |
+        Sending is free. The receiver must be an approved, visible member
+        other than the caller. Self is 400 `CANNOT_INTEREST_SELF`; an unknown,
+        malformed, hidden or non-approved receiver answers the same 404
+        `PROFILE_NOT_FOUND`. A second active (`pending` or `accepted`)
+        interest to the same receiver is 409 `INTEREST_ALREADY_EXISTS`,
+        guaranteed by a partial unique index. After a decline the sender is
+        blocked for `INTEREST_RESEND_COOLDOWN_DAYS` (default 30): 409
+        `INTEREST_COOLDOWN` with `details.retryAfter`. When
+        `INTEREST_DAILY_SEND_LIMIT` is set, send N+1 in a UTC day is 429
+        `RATE_LIMITED`; unset means unlimited. `status`, `senderId`,
+        `respondedAt` and `canChat` in the body are 400.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendInterestRequest'
+      responses:
+        '201':
+          description: Interest sent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Interest'
+        '400':
+          description: '`CANNOT_INTEREST_SELF` or `VALIDATION_ERROR`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ProfileNotApproved'
+        '404':
+          description: '`PROFILE_NOT_FOUND`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '409':
+          description: '`INTEREST_ALREADY_EXISTS` or `INTEREST_COOLDOWN` (`details.retryAfter`, ISO date)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '429':
+          description: '`RATE_LIMITED`: the configured daily send limit was reached'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /interests/sent:
+    get:
+      tags: [Interests]
+      summary: Interests the caller sent (newest first, cursor pagination)
+      description: |
+        Only the caller's own rows. A declined interest shows the neutral
+        `statusLabel` "Not accepted" and never a reason. `canChat` is true only
+        when the status is `accepted`. Each item carries the other member as a
+        story 6 card (no contact fields). There is no `mutual` field.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/InterestStatusFilter'
+        - $ref: '#/components/parameters/InterestLimit'
+        - $ref: '#/components/parameters/InterestCursor'
+      responses:
+        '200':
+          $ref: '#/components/responses/InterestPage'
+        '400':
+          $ref: '#/components/responses/InterestBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ProfileNotApproved'
+  /interests/received:
+    get:
+      tags: [Interests]
+      summary: Interests the caller received (newest first, cursor pagination)
+      description: Same shape and rules as `GET /interests/sent`, for the receiver.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/InterestStatusFilter'
+        - $ref: '#/components/parameters/InterestLimit'
+        - $ref: '#/components/parameters/InterestCursor'
+      responses:
+        '200':
+          $ref: '#/components/responses/InterestPage'
+        '400':
+          $ref: '#/components/responses/InterestBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ProfileNotApproved'
+  /interests/{id}/accept:
+    post:
+      tags: [Interests]
+      summary: Accept a received interest
+      description: |
+        Receiver only; the sender or a third member gets 404
+        `INTEREST_NOT_FOUND`. Idempotent: repeating returns 200 with the same
+        body and writes no second event. From `declined` or `withdrawn` it is
+        409 `INVALID_STATUS_TRANSITION`. The body must be empty.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/InterestId'
+      responses:
+        '200':
+          $ref: '#/components/responses/InterestDone'
+        '400':
+          $ref: '#/components/responses/InterestBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ProfileNotApproved'
+        '404':
+          $ref: '#/components/responses/InterestNotFound'
+        '409':
+          $ref: '#/components/responses/InterestInvalidTransition'
+  /interests/{id}/decline:
+    post:
+      tags: [Interests]
+      summary: Decline a received interest
+      description: |
+        Receiver only (404 `INTEREST_NOT_FOUND` otherwise). Idempotent. From
+        `accepted` or `withdrawn` it is 409 `INVALID_STATUS_TRANSITION`. The
+        sender is shown the neutral status "Not accepted", never a reason, and
+        cannot resend for the cooldown period.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/InterestId'
+      responses:
+        '200':
+          $ref: '#/components/responses/InterestDone'
+        '400':
+          $ref: '#/components/responses/InterestBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ProfileNotApproved'
+        '404':
+          $ref: '#/components/responses/InterestNotFound'
+        '409':
+          $ref: '#/components/responses/InterestInvalidTransition'
+  /interests/{id}/withdraw:
+    post:
+      tags: [Interests]
+      summary: Withdraw a pending interest
+      description: |
+        Sender only (404 `INTEREST_NOT_FOUND` for the receiver), and only from
+        `pending`; any other status is 409 `INVALID_STATUS_TRANSITION`. A
+        withdrawn interest is no longer active, so the sender may send again.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/InterestId'
+      responses:
+        '200':
+          $ref: '#/components/responses/InterestDone'
+        '400':
+          $ref: '#/components/responses/InterestBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ProfileNotApproved'
+        '404':
+          $ref: '#/components/responses/InterestNotFound'
+        '409':
+          $ref: '#/components/responses/InterestInvalidTransition'
+  /admin/interests/cooldown/clear:
+    post:
+      tags: [Admin review]
+      summary: Lift the resend cooldown after an interest decline
+      description: |
+        Admin only (401 without a token, 403 for a member token). While a
+        cooldown is active it is cleared, exactly one audit row is written
+        (action `interestCooldownClear`, admin, sender, receiver, reasonCode,
+        notes) and the sender can send again at once. With no active cooldown
+        (never declined, expired or already cleared) the answer is 404
+        `COOLDOWN_NOT_FOUND` and nothing is written. A missing or unknown
+        `reasonCode` is 400 `INVALID_REASON_CODE`; unknown body fields are 400.
+      security:
+        - adminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClearCooldownRequest'
+      responses:
+        '200':
+          description: Cooldown cleared
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cleared]
+                properties:
+                  cleared: { type: boolean, enum: [true] }
+        '400':
+          $ref: '#/components/responses/AdminBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          description: '`COOLDOWN_NOT_FOUND`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /shortlists:
+    get:
+      tags: [Shortlists]
+      summary: The caller's named shortlists (approved members only)
+      description: |
+        Private to the caller. The first call creates the default list
+        `Shortlisted` (`isDefault: true`); later calls return the same id.
+        Default list first, then by creation time.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The caller's lists
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Shortlist'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ProfileNotApproved'
+    post:
+      tags: [Shortlists]
+      summary: Create a shortlist
+      description: |
+        `name` is 1 to 100 characters after trim (400 `VALIDATION_ERROR` with a
+        field-level error on `name` otherwise). A duplicate name for the same
+        member, case-insensitively, is 409 `SHORTLIST_NAME_TAKEN`. There is no
+        default list-count limit. `userId` and `isDefault` in the body are 400.
+        409 `SHORTLIST_LIMIT_EXCEEDED` exists only when `SHORTLIST_MAX_LISTS`
+        is configured (configuration-dependent; unset means unlimited).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShortlistNameRequest'
+      responses:
+        '201':
+          description: List created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Shortlist'
+        '400':
+          $ref: '#/components/responses/ShortlistBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ProfileNotApproved'
+        '409':
+          $ref: '#/components/responses/ShortlistConflict'
+  /shortlists/{id}:
+    patch:
+      tags: [Shortlists]
+      summary: Rename a shortlist
+      description: |
+        Another member's list id is 404 `SHORTLIST_NOT_FOUND` (never 403). The
+        default list cannot be renamed: 409 `DEFAULT_SHORTLIST_PROTECTED`.
+        Same name rules as create.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ShortlistId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShortlistNameRequest'
+      responses:
+        '200':
+          description: List renamed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Shortlist'
+        '400':
+          $ref: '#/components/responses/ShortlistBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ProfileNotApproved'
+        '404':
+          $ref: '#/components/responses/ShortlistNotFound'
+        '409':
+          $ref: '#/components/responses/ShortlistConflict'
+    delete:
+      tags: [Shortlists]
+      summary: Delete a shortlist
+      description: |
+        Removes the list and its memberships only; the profiles and their
+        presence in the caller's other lists are untouched. The default list is
+        409 `DEFAULT_SHORTLIST_PROTECTED`. Another member's list is 404
+        `SHORTLIST_NOT_FOUND`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ShortlistId'
+      responses:
+        '204':
+          description: Deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ProfileNotApproved'
+        '404':
+          $ref: '#/components/responses/ShortlistNotFound'
+        '409':
+          $ref: '#/components/responses/ShortlistConflict'
+  /shortlists/{id}/profiles:
+    get:
+      tags: [Shortlists]
+      summary: Profiles in a shortlist (story 6 cards, cursor pagination)
+      description: |
+        Cards only, newest addition first. A profile that is no longer approved
+        or visible to the caller is omitted; its membership row is kept. Default
+        page size 20, maximum 50.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ShortlistId'
+        - $ref: '#/components/parameters/InterestLimit'
+        - $ref: '#/components/parameters/InterestCursor'
+      responses:
+        '200':
+          description: One page of cards
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShortlistProfilePage'
+        '400':
+          $ref: '#/components/responses/ShortlistBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ProfileNotApproved'
+        '404':
+          $ref: '#/components/responses/ShortlistNotFound'
+  /shortlists/{id}/profiles/{profileRef}:
+    put:
+      tags: [Shortlists]
+      summary: Add a profile to a shortlist
+      description: |
+        Idempotent: adding the same profile twice is 200 with one membership.
+        A profile may be in several lists. An unknown, malformed, non-approved
+        or hidden profile is 404 `PROFILE_NOT_FOUND`; the caller's own is 400
+        `CANNOT_SHORTLIST_SELF`. The shortlisted member is never notified.
+        409 `SHORTLIST_LIMIT_EXCEEDED` exists only when `SHORTLIST_MAX_PROFILES`
+        is configured (configuration-dependent; unset means unlimited).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ShortlistId'
+        - $ref: '#/components/parameters/ShortlistProfileRef'
+      responses:
+        '200':
+          description: The profile is in the list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [added]
+                properties:
+                  added: { type: boolean, enum: [true] }
+        '400':
+          $ref: '#/components/responses/ShortlistBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ProfileNotApproved'
+        '404':
+          description: '`SHORTLIST_NOT_FOUND` or `PROFILE_NOT_FOUND`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '409':
+          $ref: '#/components/responses/ShortlistConflict'
+    delete:
+      tags: [Shortlists]
+      summary: Remove a profile from a shortlist
+      description: 'Idempotent, so it is 204 whether or not the profile was in the list. Another member''s list is 404 `SHORTLIST_NOT_FOUND`.'
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ShortlistId'
+        - $ref: '#/components/parameters/ShortlistProfileRef'
+      responses:
+        '204':
+          description: Removed (or was not present)
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ProfileNotApproved'
+        '404':
+          $ref: '#/components/responses/ShortlistNotFound'
+  /account/settings:
+    get:
+      tags: [Account]
+      summary: Read the member's own settings
+      description: The member is taken from the access token; there is no id parameter.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountSettings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AccountDeletionPending'
+    patch:
+      tags: [Account]
+      summary: Update the member's own settings
+      description: |
+        Accepts only `language`, `notifications` and `profileVisibility`. Any
+        other key (`role`, `accountStatus`, ...) or a value outside the allowed
+        set (`language: fr`) is 400 `VALIDATION_ERROR` with field-level
+        `details.issues`. `notifications` is merged: keys not sent keep their
+        value.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountSettingsPatch'
+      responses:
+        '200':
+          description: The settings after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountSettings'
+        '400':
+          description: '`VALIDATION_ERROR` with field-level `details.issues`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AccountDeletionPending'
+  /account/logout-all:
+    post:
+      tags: [Account]
+      summary: End every session of the member
+      description: |
+        Revokes every refresh token and bumps the member's session version, so
+        access tokens held by other devices (and the caller's own) are refused
+        on their next request with 401. Other members are not affected.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Every session ended
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message]
+                properties:
+                  message: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AccountDeletionPending'
+  /account/export-request:
+    post:
+      tags: [Account]
+      summary: Request an export of the member's data
+      description: |
+        Step-up: the body carries the member's password. A wrong password is 403
+        `STEP_UP_FAILED` and creates nothing. After 5 failed attempts in 15
+        minutes the next one is 429 `RATE_LIMITED` with `Retry-After`. While an
+        unexpired pending request exists a new one is 409
+        `REQUEST_ALREADY_PENDING`. The archive is fetched from `downloadPath`
+        for 24 hours; no email or SMS is sent.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StepUpRequest'
+      responses:
+        '202':
+          description: Export requested
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportRequestAccepted'
+        '400':
+          description: '`VALIDATION_ERROR` (missing `password`, unknown field)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: '`STEP_UP_FAILED` (wrong password) or `ACCOUNT_DELETION_PENDING`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '409':
+          $ref: '#/components/responses/RequestAlreadyPending'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /account/export/{requestId}:
+    get:
+      tags: [Account]
+      summary: Download the member's own export archive
+      description: |
+        Served only to the member who made the request: another member's token
+        gets 404 `EXPORT_NOT_FOUND`. The link is valid for 24 hours; after that
+        it is 410 `EXPORT_EXPIRED`. The archive holds the member's profile,
+        settings, verification status, photo metadata, consents, interests sent
+        and received and shortlists. It never holds a password hash, a refresh
+        token, a full ID number or another member's contact details.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: requestId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 'The archive, sent with `Cache-Control: private, no-store`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportArchive'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: '`EXPORT_NOT_FOUND` (unknown, malformed or another member''s request)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '410':
+          description: '`EXPORT_EXPIRED`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /account/delete-request:
+    post:
+      tags: [Account]
+      summary: Request deletion of the account
+      description: |
+        Step-up: the body carries the member's password (errors as for the
+        export request). The account is purged after the cooling-off
+        (`ACCOUNT_DELETION_COOLING_OFF_DAYS`, default 30). From now until it is
+        cancelled the member is hidden from discovery, search, profile detail,
+        shortlists and interest lists and cannot be sent interests; they can
+        still log in, but every route except cancel and logout is 403
+        `ACCOUNT_DELETION_PENDING` (`details.scheduledPurgeAt`). Only the member
+        can request or cancel; no admin endpoint exists. Data is not shared
+        with third parties.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StepUpRequest'
+      responses:
+        '202':
+          description: Deletion scheduled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeleteRequestAccepted'
+        '400':
+          description: '`VALIDATION_ERROR` (missing `password`, unknown field)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: '`STEP_UP_FAILED` (wrong password) or `ACCOUNT_DELETION_PENDING` (a deletion is already scheduled; there is no 409 for this route)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      tags: [Account]
+      summary: Cancel the pending account deletion
+      description: |
+        Within the cooling-off this restores the account fully (200). After
+        `scheduledPurgeAt` it is 410 `ACCOUNT_PURGED`. With no pending request
+        it is 404 `DELETE_REQUEST_NOT_FOUND`.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Deletion cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message]
+                properties:
+                  message: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: '`DELETE_REQUEST_NOT_FOUND`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '410':
+          description: '`ACCOUNT_PURGED`: the cooling-off has ended'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
 components:
   securitySchemes:
     bearerAuth:
@@ -789,6 +1616,43 @@ components:
       bearerFormat: JWT
       description: Token from POST /admin/login (admin secret)
   parameters:
+    ShortlistId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ShortlistProfileRef:
+      name: profileRef
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{32}$'
+    InterestId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    InterestStatusFilter:
+      name: status
+      in: query
+      required: false
+      schema:
+        $ref: '#/components/schemas/InterestStatus'
+    InterestLimit:
+      name: limit
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+    InterestCursor:
+      name: cursor
+      in: query
+      required: false
+      schema: { type: string, minLength: 1, maxLength: 512 }
     UserId:
       name: userId
       in: path
@@ -804,6 +1668,84 @@ components:
         type: string
         format: uuid
   responses:
+    AccountDeletionPending:
+      description: '`ACCOUNT_DELETION_PENDING`: the account is scheduled for deletion; `details.scheduledPurgeAt` says when'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    RequestAlreadyPending:
+      description: '`REQUEST_ALREADY_PENDING`'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    RateLimited:
+      description: '`RATE_LIMITED`: 5 failed step-up attempts in 15 minutes; `Retry-After` gives the seconds to wait'
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    ShortlistBadRequest:
+      description: '`VALIDATION_ERROR` (field-level on `name`, unknown field such as `userId` or `isDefault`, `limit` out of 1..50), `INVALID_CURSOR` or `CANNOT_SHORTLIST_SELF`'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    ShortlistNotFound:
+      description: '`SHORTLIST_NOT_FOUND` (also for another member''s list)'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    ShortlistConflict:
+      description: '`SHORTLIST_NAME_TAKEN`, `DEFAULT_SHORTLIST_PROTECTED`, or `SHORTLIST_LIMIT_EXCEEDED` (configuration-dependent: only when `SHORTLIST_MAX_LISTS` or `SHORTLIST_MAX_PROFILES` is set)'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    InterestPage:
+      description: One page of interests
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [items, nextCursor]
+            properties:
+              items:
+                type: array
+                items:
+                  $ref: '#/components/schemas/InterestListItem'
+              nextCursor:
+                type: [string, 'null']
+                description: Null on the last page.
+    InterestDone:
+      description: The interest after the action
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Interest'
+    InterestBadRequest:
+      description: '`VALIDATION_ERROR` (unknown field or a `status` outside the enum, `limit` out of 1..50) or `INVALID_CURSOR`'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    InterestNotFound:
+      description: '`INTEREST_NOT_FOUND` (also for another member''s interest)'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    InterestInvalidTransition:
+      description: '`INVALID_STATUS_TRANSITION`: the status does not allow this action'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
     AdminBadRequest:
       description: '`VALIDATION_ERROR` (malformed `userId`, unknown or forbidden body field, notes over 500 characters, empty notes or sections) or `INVALID_REASON_CODE` (allowed values in `details.allowed`)'
       content:
@@ -854,6 +1796,12 @@ components:
             $ref: '#/components/schemas/ErrorEnvelope'
     Unauthorized:
       description: Missing or invalid access token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    ProfileNotApproved:
+      description: '`PROFILE_NOT_APPROVED`; `details.status` is the caller''s current status'
       content:
         application/json:
           schema:
@@ -1209,7 +2157,7 @@ components:
             enum: [step-1, step-2, step-3, step-4, step-5]
     ReviewDecisionResult:
       type: object
-      required: [message, userId, decision, statusBefore, statusAfter]
+      required: [message, userId, decision, status, statusBefore, statusAfter]
       properties:
         message:
           type: string
@@ -1218,13 +2166,229 @@ components:
           format: uuid
         decision:
           type: string
-          enum: [approve, reject, requestChanges]
+          enum: [approve, reject, requestChanges, reopen]
         reasonCode:
           $ref: '#/components/schemas/ReviewReasonCode'
+        status:
+          $ref: '#/components/schemas/ProfileReviewStatus'
+          description: Profile review status after the decision (`needsChanges` for reopen).
         statusBefore:
           type: string
+          description: KYC status before; for `reopen` the profile review status before (`rejected`).
         statusAfter:
           type: string
+          description: KYC status after; for `reopen` the profile review status after (`needsChanges`).
+    DiscoveryCard:
+      type: object
+      additionalProperties: false
+      required: [profileRef, firstName, age, city, religion, community, profession, photoRef, verified]
+      properties:
+        profileRef:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+          description: Opaque, random, stable reference; not derived from any internal id.
+        firstName: { type: string }
+        age: { type: integer, description: Computed from the date of birth, never stored. }
+        city: { type: [string, 'null'] }
+        religion: { type: [string, 'null'] }
+        community: { type: [string, 'null'] }
+        profession: { type: [string, 'null'] }
+        photoRef:
+          type: [string, 'null']
+          description: |
+            Reference to the individual primary approved photo; null when the
+            member has none. Family, group and pre-wedding photos are never
+            referenced.
+        verified: { type: boolean }
+    ProfileDetail:
+      allOf:
+        - $ref: '#/components/schemas/DiscoveryCard'
+        - type: object
+          required: [heightCm, maritalStatus, diet, spokenLanguages, subcommunity, state, country, education, employmentType, familyStatus, aboutMyself, lookingFor]
+          properties:
+            heightCm: { type: [integer, 'null'] }
+            maritalStatus: { type: [string, 'null'] }
+            diet: { type: [string, 'null'] }
+            spokenLanguages:
+              type: array
+              items: { type: string }
+            subcommunity: { type: [string, 'null'] }
+            state: { type: [string, 'null'] }
+            country: { type: [string, 'null'] }
+            education: { type: [string, 'null'] }
+            employmentType: { type: [string, 'null'] }
+            familyStatus: { type: [string, 'null'] }
+            aboutMyself: { type: [string, 'null'] }
+            lookingFor: { type: [string, 'null'] }
+    InterestStatus:
+      type: string
+      enum: [pending, accepted, declined, withdrawn]
+      description: '`expired` is reserved in the database and never returned in Phase 1.'
+    SendInterestRequest:
+      type: object
+      additionalProperties: false
+      required: [receiverProfileRef]
+      properties:
+        receiverProfileRef:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+    Interest:
+      type: object
+      required: [id, status, statusLabel, canChat, createdAt, respondedAt]
+      properties:
+        id: { type: string, format: uuid }
+        status:
+          $ref: '#/components/schemas/InterestStatus'
+        statusLabel:
+          type: [string, 'null']
+          description: '"Not accepted" for the sender''s view of a declined interest; otherwise null. Never a reason.'
+        canChat:
+          type: boolean
+          description: Derived, never stored. True only when `status` is `accepted`, in either direction.
+        createdAt: { type: string, format: date-time }
+        respondedAt:
+          type: [string, 'null']
+          format: date-time
+          description: Set on accept and decline.
+    InterestListItem:
+      allOf:
+        - $ref: '#/components/schemas/Interest'
+        - type: object
+          required: [member]
+          properties:
+            member:
+              $ref: '#/components/schemas/DiscoveryCard'
+    ClearCooldownRequest:
+      type: object
+      additionalProperties: false
+      required: [senderProfileUid, receiverProfileRef, reasonCode]
+      properties:
+        senderProfileUid: { type: string }
+        receiverProfileRef:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+        reasonCode:
+          type: string
+          enum: [member-appeal, admin-error, goodwill, other]
+        notes: { type: string, maxLength: 500 }
+    Shortlist:
+      type: object
+      required: [id, name, isDefault, profileCount, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 100 }
+        isDefault:
+          type: boolean
+          description: True for the one list named `Shortlisted`; it cannot be renamed or deleted.
+        profileCount:
+          type: integer
+          description: Stored memberships, including profiles that are currently not visible.
+        createdAt: { type: string, format: date-time }
+    ShortlistNameRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: 1 to 100 characters after trim. Unique per member, case-insensitively.
+    ShortlistProfilePage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DiscoveryCard'
+        nextCursor:
+          type: [string, 'null']
+          description: Null on the last page.
+    AccountSettings:
+      type: object
+      required: [language, notifications, profileVisibility]
+      properties:
+        language:
+          type: string
+          enum: [en, hi, gu]
+        notifications:
+          $ref: '#/components/schemas/NotificationPrefs'
+        profileVisibility:
+          type: string
+          enum: [all, hidden]
+    NotificationPrefs:
+      type: object
+      description: In-app notification switches.
+      properties:
+        interestReceived: { type: boolean }
+        interestAccepted: { type: boolean }
+        profileApproved: { type: boolean }
+        newMessage: { type: boolean }
+        profileViewed: { type: boolean }
+      additionalProperties: false
+    AccountSettingsPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        language:
+          type: string
+          enum: [en, hi, gu]
+        notifications:
+          $ref: '#/components/schemas/NotificationPrefs'
+        profileVisibility:
+          type: string
+          enum: [all, hidden]
+    StepUpRequest:
+      type: object
+      required: [password]
+      additionalProperties: false
+      properties:
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: The member's current password, re-verified for this action.
+    ExportRequestAccepted:
+      type: object
+      required: [requestId, status, expiresAt, downloadPath]
+      properties:
+        requestId: { type: string, format: uuid }
+        status: { type: string, enum: [pending] }
+        expiresAt: { type: string, format: date-time, description: 24 hours after the request }
+        downloadPath: { type: string, example: /api/v1/account/export/00000000-0000-0000-0000-000000000000 }
+    DeleteRequestAccepted:
+      type: object
+      required: [status, requestedAt, scheduledPurgeAt]
+      properties:
+        status: { type: string, enum: [pending] }
+        requestedAt: { type: string, format: date-time }
+        scheduledPurgeAt:
+          type: string
+          format: date-time
+          description: Request time plus the configured cooling-off (30 days by default).
+    ExportArchive:
+      type: object
+      required: [format, version, exportedAt, account, settings, verification, photos, consents, interests, shortlists]
+      properties:
+        format: { type: string, enum: [dhobi-matrimony-export] }
+        version: { type: integer }
+        exportedAt: { type: string, format: date-time }
+        account: { type: object, description: The member's own account and profile sections. }
+        settings:
+          $ref: '#/components/schemas/AccountSettings'
+        verification:
+          type: [object, 'null']
+          description: Status, document type and last 4 characters of the ID number only.
+        photos: { type: array, items: { type: object } }
+        consents: { type: array, items: { type: object } }
+        interests:
+          type: object
+          required: [sent, received]
+          properties:
+            sent: { type: array, items: { type: object } }
+            received: { type: array, items: { type: object } }
+        shortlists: { type: array, items: { type: object } }
     ErrorEnvelope:
       type: object
       required: [code, message, details, requestId]
@@ -1235,7 +2399,9 @@ components:
         message:
           type: string
         details:
-          description: Machine-readable error details; for missing consents this is `{ "missingConsents": ["terms"] }`
+          description: >-
+            Machine-readable error details. For missing consents this is
+            `{ "missingConsents": ["terms"] }`.
           oneOf:
             - type: object
             - type: array

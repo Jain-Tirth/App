@@ -12,6 +12,7 @@
  * - Unknown codes get GENERIC_MESSAGE and nothing else.
  */
 import { ApiError, isApiError } from '../apiError';
+import { formatRetryDate } from '../lib/interests';
 
 export type ErrorContext =
   | 'register'
@@ -27,6 +28,14 @@ export type ErrorContext =
   | 'kycRestart'
   | 'storage'
   | 'matches'
+  | 'discovery'
+  | 'submit'
+  | 'withdraw'
+  | 'interests'
+  | 'shortlists'
+  | 'settings'
+  | 'stepUp'
+  | 'export'
   | 'generic';
 
 export interface FriendlyError {
@@ -49,6 +58,18 @@ export function formatWait(seconds: number): string {
   if (minutes === 0) return unit(hours, 'hour');
   return `${unit(hours, 'hour')} and ${unit(minutes, 'minute')}`;
 }
+
+/**
+ * Sentences for the shortlist name field. Kept apart from the iterated tables
+ * because the length sentence names the limit itself.
+ */
+export const SHORTLIST_NAME_REQUIRED_MESSAGE = 'Enter a name for your list.';
+export const SHORTLIST_NAME_TOO_LONG_MESSAGE = 'Use 100 characters or fewer.';
+const SHORTLIST_NAME_TAKEN_MESSAGE = 'You already have a list with this name.';
+
+const EXPORT_EXPIRED_MESSAGE = 'This download has expired. Request your data again.';
+const EXPORT_NOT_FOUND_MESSAGE = 'That download is not available.';
+const STEP_UP_RATE_LIMITED = 'Too many attempts. Please wait a few minutes before trying again.';
 
 const ACCOUNT_CONFLICT =
   'We could not create an account with these details. If you already have an account, please sign in instead.';
@@ -131,7 +152,47 @@ export const CODE_MESSAGES: Record<string, Builder> = {
   PROFILE_NOT_APPROVED: constant(
     'Your profile has not been approved yet. This will be available once it is approved.',
   ),
+  SUBMISSION_INCOMPLETE: constant(
+    'Your profile is not complete yet. Please finish the items listed below and submit again.',
+  ),
+  PROFILE_LOCKED_IN_REVIEW: constant(
+    'Your profile is being reviewed, so it cannot be edited right now. Choose "Withdraw to edit" on your status page if you need to make changes.',
+  ),
   USER_EXISTS: constant(ACCOUNT_CONFLICT),
+  INVALID_CURSOR: constant(
+    'Your search results are out of date. Please start the search again.',
+  ),
+  PROFILE_NOT_FOUND: constant("This profile isn't available."),
+  CANNOT_INTEREST_SELF: constant('You cannot send an interest to your own profile.'),
+  INTEREST_ALREADY_EXISTS: constant('You have already sent an interest to this member.'),
+  INTEREST_COOLDOWN: (err) => formatRetryDate(readRetryAfter(err.details)),
+  INTEREST_NOT_FOUND: constant(
+    'We could not find that interest. Please refresh your interests and try again.',
+  ),
+  COOLDOWN_NOT_FOUND: constant('There is no active cooldown for this pair.'),
+  DEFAULT_SHORTLIST_PROTECTED: constant(
+    'Your Shortlisted list is always kept, so it cannot be renamed or deleted. You can create another list instead.',
+  ),
+  SHORTLIST_NAME_TAKEN: constant(SHORTLIST_NAME_TAKEN_MESSAGE),
+  SHORTLIST_NOT_FOUND: constant(
+    'That list is no longer available. We have refreshed your lists, so please choose one and try again.',
+  ),
+  SHORTLIST_LIMIT_EXCEEDED: constant(
+    'You have reached the limit for your shortlists. Please remove a profile or a list you no longer need and try again.',
+  ),
+  CANNOT_SHORTLIST_SELF: constant('You cannot add your own profile to a shortlist.'),
+  STEP_UP_FAILED: constant('That password is not correct.'),
+  REQUEST_ALREADY_PENDING: constant(
+    'You already have an export request waiting. Please use the download button once it is ready.',
+  ),
+  ACCOUNT_PURGED: constant('This account has already been deleted.'),
+  ACCOUNT_DELETION_PENDING: constant(
+    'Your account is scheduled for deletion. You can cancel the deletion to use it again.',
+  ),
+  DELETE_REQUEST_NOT_FOUND: constant('There is no deletion request to cancel.'),
+  EXPORT_EXPIRED: constant(EXPORT_EXPIRED_MESSAGE),
+  EXPORT_NOT_FOUND: constant(EXPORT_NOT_FOUND_MESSAGE),
+  GONE: constant(GENERIC_MESSAGE),
 
   // Status-derived codes. Context-specific wording is applied first.
   BAD_REQUEST: constant('We could not complete that. Please check your details and try again.'),
@@ -170,6 +231,7 @@ const STATUS_DERIVED_CODES = new Set([
   'RATE_LIMITED',
   'INTERNAL_ERROR',
   'HTTP_ERROR',
+  'GONE',
 ]);
 
 /**
@@ -191,8 +253,64 @@ export const CONTEXT_STATUS_MESSAGES: Record<string, string> = {
   'refresh:401': 'Your session has ended. Please sign in again.',
   'storage:403': 'The upload link has expired. Please try uploading the file again.',
   'storage:400': 'The upload was not accepted. Please try uploading the file again.',
+  'stepUp:429': STEP_UP_RATE_LIMITED,
+  'export:410': EXPORT_EXPIRED_MESSAGE,
+  'export:404': EXPORT_NOT_FOUND_MESSAGE,
   '*:401': SESSION_EXPIRED,
 };
+
+const NOT_APPROVED_FOR_ACTION =
+  'Your profile has not been approved yet, so this is not available. You can follow its progress on your status page.';
+
+/**
+ * Wording that depends on the call context as well as the code. Key:
+ * `<context>:<CODE>`. Consulted before CODE_MESSAGES.
+ */
+export const CONTEXT_CODE_MESSAGES: Record<string, string> = {
+  'submit:INVALID_STATUS_TRANSITION':
+    'Your profile cannot be submitted right now because its status has changed. Please refresh to see where it stands.',
+  'withdraw:INVALID_STATUS_TRANSITION':
+    'Your profile can no longer be withdrawn because its review has already moved on. Please refresh to see the latest status.',
+  'submit:PROFILE_NOT_APPROVED': NOT_APPROVED_FOR_ACTION,
+  'withdraw:PROFILE_NOT_APPROVED': NOT_APPROVED_FOR_ACTION,
+  'discovery:PROFILE_NOT_APPROVED':
+    'Your profile needs to be approved before you can browse other profiles. You can follow its progress on your status page.',
+  'discovery:VALIDATION_ERROR':
+    'That search could not be understood. Please clear the filters and try again.',
+  'interests:INVALID_STATUS_TRANSITION':
+    'This interest has already changed, so that action is no longer available. Please refresh to see its latest status.',
+  'interests:PROFILE_NOT_FOUND': "This member's profile isn't available, so an interest cannot be sent.",
+  'interests:PROFILE_NOT_APPROVED':
+    'Your profile needs to be approved before you can send or answer interests. You can follow its progress on your status page.',
+  'interests:RATE_LIMITED':
+    'You have reached the limit of interests you can send today. Please try again tomorrow.',
+  'shortlists:PROFILE_NOT_FOUND':
+    "This profile isn't available, so it cannot be added to a shortlist.",
+  'shortlists:VALIDATION_ERROR':
+    'That list name could not be used. Please check it and try again.',
+  'settings:VALIDATION_ERROR': 'That language is not available. Please choose one from the list.',
+  'stepUp:RATE_LIMITED': STEP_UP_RATE_LIMITED,
+  'stepUp:VALIDATION_ERROR': 'Please enter your password.',
+};
+
+/** Which sentence the shortlist name field gets for the issues the server named. */
+function shortlistNameMessage(details: unknown): string {
+  const issues =
+    details && typeof details === 'object' && Array.isArray((details as { issues?: unknown }).issues)
+      ? ((details as { issues: unknown[] }).issues as unknown[])
+      : [];
+  const tooLong = issues.some(
+    (issue) =>
+      typeof issue === 'string' && fieldFromIssue(issue) === 'name' && /shorter than/i.test(issue),
+  );
+  return tooLong ? SHORTLIST_NAME_TOO_LONG_MESSAGE : SHORTLIST_NAME_REQUIRED_MESSAGE;
+}
+
+function readRetryAfter(details: unknown): unknown {
+  return details && typeof details === 'object' && 'retryAfter' in details
+    ? (details as { retryAfter: unknown }).retryAfter
+    : null;
+}
 
 function readMinimumAge(details: unknown): number | null {
   if (details && typeof details === 'object' && 'minimumAge' in details) {
@@ -238,6 +356,8 @@ function resolveMessage(err: ApiError, context: ErrorContext): string {
       (err.status === 401 ? CONTEXT_STATUS_MESSAGES['*:401'] : undefined);
     if (specific) return specific;
   }
+  const contextual = CONTEXT_CODE_MESSAGES[`${context}:${err.code}`];
+  if (contextual) return contextual;
   const build = CODE_MESSAGES[err.code];
   return build ? build(err) : GENERIC_MESSAGE;
 }
@@ -265,8 +385,20 @@ export function describeError(error: unknown, context: ErrorContext = 'generic')
   let message = resolveMessage(error, context);
 
   if (error.code === 'VALIDATION_ERROR') {
-    fields = validationFields(error.details);
-    if (Object.keys(fields).length > 0) message = 'Please correct the details marked below.';
+    if (context === 'shortlists') {
+      const names = Array.isArray((error.details as { issues?: unknown } | null)?.issues)
+        ? ((error.details as { issues: unknown[] }).issues.map(fieldFromIssue) as Array<string | null>)
+        : [];
+      if (names.includes('name')) {
+        fields = { name: shortlistNameMessage(error.details) };
+        message = fields.name;
+      }
+    } else {
+      fields = validationFields(error.details);
+      if (Object.keys(fields).length > 0) message = 'Please correct the details marked below.';
+    }
+  } else if (error.code === 'SHORTLIST_NAME_TAKEN') {
+    fields = { name: message };
   } else if (error.code === 'AGE_BELOW_MINIMUM') {
     fields = { dateOfBirth: message };
   } else if (error.code === 'INVALID_DATE_OF_BIRTH') {

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError } from '../apiError';
 import {
   CODE_MESSAGES,
+  CONTEXT_CODE_MESSAGES,
   CONTEXT_STATUS_MESSAGES,
   FIELD_MESSAGES,
   GENERIC_MESSAGE,
@@ -25,6 +26,9 @@ const CONTEXTS: ErrorContext[] = [
   'kycRestart',
   'storage',
   'matches',
+  'discovery',
+  'submit',
+  'withdraw',
   'generic',
 ];
 
@@ -42,7 +46,7 @@ const FORBIDDEN_PATTERNS: Array<[string, RegExp]> = [
   ['curly brace', /[{}]/],
   ['Error:', /Error:/],
   ['HTTP', /HTTP/],
-  ['status number', /\b[1-5]\d{2}\b/],
+  ['status number', /\b[1-5]\d{2}\b(?!\s+characters)/],
   ['UPPER_SNAKE code', /[A-Z]{2,}_[A-Z_]+/],
   ['undefined', /undefined/],
 ];
@@ -80,6 +84,8 @@ describe('error message table', () => {
         'RESTART_LIMIT_REACHED',
         'INVALID_STATUS_TRANSITION',
         'PROFILE_NOT_APPROVED',
+        'SUBMISSION_INCOMPLETE',
+        'PROFILE_LOCKED_IN_REVIEW',
         'USER_EXISTS',
         'BAD_REQUEST',
         'UNAUTHORIZED',
@@ -104,7 +110,29 @@ describe('error message table', () => {
     }
   });
 
+  it('fixes the wording of the submission and withdrawal codes', () => {
+    expect(describeError(sample('SUBMISSION_INCOMPLETE', 422), 'submit').message).toBe(
+      'Your profile is not complete yet. Please finish the items listed below and submit again.',
+    );
+    expect(describeError(sample('PROFILE_LOCKED_IN_REVIEW', 409), 'step').message).toBe(
+      'Your profile is being reviewed, so it cannot be edited right now. Choose "Withdraw to edit" on your status page if you need to make changes.',
+    );
+    expect(describeError(sample('INVALID_STATUS_TRANSITION', 409), 'submit').message).toBe(
+      'Your profile cannot be submitted right now because its status has changed. Please refresh to see where it stands.',
+    );
+    expect(describeError(sample('INVALID_STATUS_TRANSITION', 409), 'withdraw').message).toBe(
+      'Your profile can no longer be withdrawn because its review has already moved on. Please refresh to see the latest status.',
+    );
+    expect(describeError(sample('PROFILE_NOT_APPROVED', 403), 'submit').message).toBe(
+      'Your profile has not been approved yet, so this is not available. You can follow its progress on your status page.',
+    );
+    expect(describeError(sample('PROFILE_NOT_APPROVED', 403), 'withdraw').message).toBe(
+      'Your profile has not been approved yet, so this is not available. You can follow its progress on your status page.',
+    );
+  });
+
   it('produces clean text for every context and status entry and field message', () => {
+    for (const text of Object.values(CONTEXT_CODE_MESSAGES)) expectClean(text);
     for (const text of Object.values(CONTEXT_STATUS_MESSAGES)) expectClean(text);
     for (const text of Object.values(FIELD_MESSAGES)) expectClean(text);
     expectClean(GENERIC_MESSAGE);
@@ -275,9 +303,95 @@ describe('specific codes', () => {
     expect(m).toContain('1 hour and 30 minutes');
   });
 
+  it('fixes the discovery wording and has no INVALID_RANGE entry', () => {
+    expect(REQUIRED_CODES).toEqual(expect.arrayContaining(['INVALID_CURSOR', 'PROFILE_NOT_FOUND']));
+    expect(CODE_MESSAGES.INVALID_RANGE).toBeUndefined();
+    expect(describeError(sample('INVALID_CURSOR', 400), 'discovery').message).toBe(
+      'Your search results are out of date. Please start the search again.',
+    );
+    expect(describeError(sample('PROFILE_NOT_FOUND', 404), 'discovery').message).toBe(
+      "This profile isn't available.",
+    );
+    expect(describeError(sample('PROFILE_NOT_APPROVED', 403), 'discovery').message).toBe(
+      'Your profile needs to be approved before you can browse other profiles. You can follow its progress on your status page.',
+    );
+    const limitError = new ApiError({
+      code: 'VALIDATION_ERROR',
+      status: 400,
+      details: { issues: ['limit must not be greater than 50', 'property ageMin should not exist'] },
+    });
+    expect(describeError(limitError, 'discovery').message).toBe(
+      'That search could not be understood. Please clear the filters and try again.',
+    );
+  });
+
   it('asks to review updated documents on CONSENT_DOCUMENT_MISMATCH', () => {
     expect(describeError(sample('CONSENT_DOCUMENT_MISMATCH'), 'register').message).toMatch(
       /updated/i,
     );
+  });
+});
+
+describe('interest codes', () => {
+  const cooldown = (details: unknown) =>
+    describeError(new ApiError({ code: 'INTEREST_COOLDOWN', status: 409, details }), 'interests')
+      .message;
+
+  it('has an entry for every code of the interests story', () => {
+    for (const code of [
+      'CANNOT_INTEREST_SELF',
+      'INTEREST_ALREADY_EXISTS',
+      'INTEREST_COOLDOWN',
+      'INTEREST_NOT_FOUND',
+      'COOLDOWN_NOT_FOUND',
+    ]) {
+      expect(CODE_MESSAGES[code], code).toBeTypeOf('function');
+    }
+  });
+
+  it('fixes the sentences', () => {
+    const say = (code: string, status: number) =>
+      describeError(sample(code, status), 'interests').message;
+    expect(say('CANNOT_INTEREST_SELF', 400)).toBe('You cannot send an interest to your own profile.');
+    expect(say('INTEREST_ALREADY_EXISTS', 409)).toBe(
+      'You have already sent an interest to this member.',
+    );
+    expect(say('INTEREST_NOT_FOUND', 404)).toBe(
+      'We could not find that interest. Please refresh your interests and try again.',
+    );
+    expect(say('COOLDOWN_NOT_FOUND', 404)).toBe('There is no active cooldown for this pair.');
+    expect(say('INVALID_STATUS_TRANSITION', 409)).toBe(
+      'This interest has already changed, so that action is no longer available. Please refresh to see its latest status.',
+    );
+    expect(say('PROFILE_NOT_FOUND', 404)).toBe(
+      "This member's profile isn't available, so an interest cannot be sent.",
+    );
+    expect(say('PROFILE_NOT_APPROVED', 403)).toBe(
+      'Your profile needs to be approved before you can send or answer interests. You can follow its progress on your status page.',
+    );
+    expect(say('RATE_LIMITED', 429)).toBe(
+      'You have reached the limit of interests you can send today. Please try again tomorrow.',
+    );
+  });
+
+  it('states the retry date for a cooldown, or falls back', () => {
+    expect(cooldown({ retryAfter: '2026-12-14T08:00:00.000Z' })).toBe(
+      'You can send another interest to this member on 14 December 2026.',
+    );
+    expect(cooldown({ retryAfter: 'garbage' })).toBe(
+      'You can send another interest to this member later.',
+    );
+    expect(cooldown(null)).toBe('You can send another interest to this member later.');
+  });
+
+  it('keeps the interest wording clean', () => {
+    for (const text of [
+      cooldown({ retryAfter: '2026-12-14T08:00:00.000Z' }),
+      ...Object.entries(CONTEXT_CODE_MESSAGES)
+        .filter(([key]) => key.startsWith('interests:'))
+        .map(([, text]) => text),
+    ]) {
+      expectClean(text);
+    }
   });
 });

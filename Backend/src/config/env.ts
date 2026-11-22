@@ -100,6 +100,15 @@ const optionalPositiveInt = (fallback: number) =>
     z.coerce.number().int().positive(),
   );
 
+/** A positive integer, or `null` when unset or empty (meaning "no limit"). */
+const optionalLimit = z.preprocess(
+  (value) =>
+    value === undefined || (typeof value === 'string' && value.trim() === '')
+      ? null
+      : value,
+  z.union([z.null(), z.coerce.number().int().positive()]),
+);
+
 /** `HH:MM` on a 24-hour clock, converted to minutes after midnight. */
 const clockMinutes = (fallback: string) =>
   optionalString(fallback)
@@ -161,6 +170,15 @@ const envSchema = z
   S3_ENDPOINT: optionalString(''),
   STORAGE_PROVIDER: z.enum(['s3', 'fake']),
   KYC_ENCRYPTION_KEY: kycEncryptionKey,
+  DAILY_RECOMMENDATIONS: optionalPositiveInt(9),
+  INTEREST_RESEND_COOLDOWN_DAYS: optionalPositiveInt(30),
+  INTEREST_DAILY_SEND_LIMIT: optionalLimit,
+  SHORTLIST_MAX_LISTS: optionalLimit,
+  SHORTLIST_MAX_PROFILES: optionalLimit,
+  ACCOUNT_DELETION_COOLING_OFF_DAYS: optionalPositiveInt(30),
+  ACCOUNT_EXPORT_LINK_HOURS: optionalPositiveInt(24),
+  ACCOUNT_STEP_UP_MAX_FAILURES: optionalPositiveInt(5),
+  ACCOUNT_STEP_UP_WINDOW_MINUTES: optionalPositiveInt(15),
   REVIEW_SLA_HOURS: optionalPositiveInt(48),
   REVIEW_BUSINESS_DAYS: isoWeekdays('1,2,3,4,5'),
   REVIEW_BUSINESS_START: clockMinutes('09:00'),
@@ -321,6 +339,35 @@ export const env = {
   },
   get kycEncryptionKey(): Buffer {
     return Buffer.from(loadEnv().KYC_ENCRYPTION_KEY, 'base64');
+  },
+  get dailyRecommendations(): number {
+    return loadEnv().DAILY_RECOMMENDATIONS;
+  },
+  get interests() {
+    const parsed = loadEnv();
+
+    return {
+      resendCooldownDays: parsed.INTEREST_RESEND_COOLDOWN_DAYS,
+      dailySendLimit: parsed.INTEREST_DAILY_SEND_LIMIT,
+    };
+  },
+  get shortlists() {
+    const parsed = loadEnv();
+
+    return {
+      maxLists: parsed.SHORTLIST_MAX_LISTS,
+      maxProfiles: parsed.SHORTLIST_MAX_PROFILES,
+    };
+  },
+  get account() {
+    const parsed = loadEnv();
+
+    return {
+      deletionCoolingOffDays: parsed.ACCOUNT_DELETION_COOLING_OFF_DAYS,
+      exportLinkHours: parsed.ACCOUNT_EXPORT_LINK_HOURS,
+      stepUpMaxFailures: parsed.ACCOUNT_STEP_UP_MAX_FAILURES,
+      stepUpWindowMinutes: parsed.ACCOUNT_STEP_UP_WINDOW_MINUTES,
+    };
   },
   get review() {
     const parsed = loadEnv();
