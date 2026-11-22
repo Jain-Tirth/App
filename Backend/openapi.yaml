@@ -1604,6 +1604,111 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /auth/forgot-password:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Request a password reset code (member)
+      description: |
+        Public. Acts only on member accounts (`role = user`). Always answers 202
+        with the same body whether the email belongs to a member, to an admin,
+        to nobody, or to an account in any status, so it never reveals whether an
+        account exists. When the account exists a 6 digit one-time code valid
+        for `PASSWORD_RESET_CODE_MINUTES` (default 15) is created (stored only as
+        a keyed hash), earlier unused codes are invalidated and the code is
+        handed to the delivery port. The code is returned in the response as
+        `resetCode` only in development, for an existing member. Counted in the
+        database: at most 5 requests per email and 20 per client IP per hour.
+        With no delivery configured (staging, production) it answers 503 for
+        every email.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgotPasswordRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/ForgotPasswordAccepted'
+        '400':
+          $ref: '#/components/responses/ForgotPasswordBadRequest'
+        '429':
+          $ref: '#/components/responses/PasswordResetRateLimited'
+        '503':
+          $ref: '#/components/responses/PasswordResetUnavailable'
+  /auth/reset-password:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Set a new password with a reset code (member)
+      description: |
+        Public. A wrong, expired, used or unknown code, an unknown email and an
+        admin email all answer 400 `INVALID_RESET_CODE` with one identical body.
+        The fifth wrong attempt on a live code invalidates it. On success the
+        password is replaced (same rules as registration), the code is used,
+        every other open code is invalidated and every session of the account
+        ends: access and refresh tokens issued earlier are refused.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/PasswordResetDone'
+        '400':
+          $ref: '#/components/responses/ResetPasswordBadRequest'
+        '503':
+          $ref: '#/components/responses/PasswordResetUnavailable'
+  /admin/auth/forgot-password:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Request a password reset code (admin)
+      description: |
+        Same contract as POST /auth/forgot-password, acting only on admin
+        accounts (`role = admin`). A member email behaves like an unknown email.
+        Audited in `AdminAuditLog` (`password_reset_requested`) for existing
+        admins only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgotPasswordRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/ForgotPasswordAccepted'
+        '400':
+          $ref: '#/components/responses/ForgotPasswordBadRequest'
+        '429':
+          $ref: '#/components/responses/PasswordResetRateLimited'
+        '503':
+          $ref: '#/components/responses/PasswordResetUnavailable'
+  /admin/auth/reset-password:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Set a new password with a reset code (admin)
+      description: |
+        Same contract as POST /auth/reset-password, acting only on admin
+        accounts. Admin access tokens issued before the reset are refused on the
+        next admin request (the token's `sv` claim no longer matches). Audited in
+        `AdminAuditLog` (`password_reset_completed`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/PasswordResetDone'
+        '400':
+          $ref: '#/components/responses/ResetPasswordBadRequest'
+        '503':
+          $ref: '#/components/responses/PasswordResetUnavailable'
 components:
   securitySchemes:
     bearerAuth:
@@ -1668,6 +1773,55 @@ components:
         type: string
         format: uuid
   responses:
+    ForgotPasswordAccepted:
+      description: Identical for every email; `resetCode` appears only in development, for an existing account of the right kind
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [message]
+            properties:
+              message: { type: string }
+              resetCode:
+                type: string
+                pattern: '^\d{6}$'
+                description: Development only.
+    ForgotPasswordBadRequest:
+      description: '`VALIDATION_ERROR`: malformed email or unknown body field'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    ResetPasswordBadRequest:
+      description: '`INVALID_RESET_CODE` (one identical body for every cause), `PASSWORD_UNCHANGED` (the new password equals the current one) or `VALIDATION_ERROR` (field-level issue on `newPassword`, unknown body field)'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    PasswordResetRateLimited:
+      description: '`RATE_LIMITED`: more than 5 requests per email or 20 per client IP in an hour; `Retry-After` gives the seconds to wait'
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    PasswordResetUnavailable:
+      description: '`PASSWORD_RESET_UNAVAILABLE`: no delivery is configured (fails closed, identical for every email)'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    PasswordResetDone:
+      description: Password replaced and every session of the account ended
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [message]
+            properties:
+              message: { type: string }
     AccountDeletionPending:
       description: '`ACCOUNT_DELETION_PENDING`: the account is scheduled for deletion; `details.scheduledPurgeAt` says when'
       content:
@@ -1813,6 +1967,20 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
   schemas:
+    ForgotPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+    ResetPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [email, code, newPassword]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        code: { type: string, minLength: 1, maxLength: 32, description: The 6 digit code }
+        newPassword: { type: string, minLength: 8, maxLength: 20 }
     ProfileReviewStatus:
       type: string
       enum: [draft, submitted, approved, needsChanges, rejected]

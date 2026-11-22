@@ -9,6 +9,7 @@ import { ConsentsModule } from './consents/consents.module';
 import { DatabaseModule } from './database/database.module';
 import { InterestsModule } from './interests/interests.module';
 import { KycModule } from './kyc/kyc.module';
+import { PasswordResetModule } from './password-reset/password-reset.module';
 import { ProfilesModule } from './profiles/profiles.module';
 import { ShortlistsModule } from './shortlists/shortlists.module';
 
@@ -21,6 +22,7 @@ import { ShortlistsModule } from './shortlists/shortlists.module';
     DatabaseModule,
     InterestsModule,
     KycModule,
+    PasswordResetModule,
     ProfilesModule,
     ShortlistsModule,
   ],

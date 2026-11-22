@@ -5,6 +5,7 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { ApiExceptionFilter } from '../common/api-exception.filter';
 import { RequestIdInterceptor } from '../common/request-id.interceptor';
+import { DatabaseService } from '../database/database.service';
 import { FakeStorageProvider } from '../storage/fake-storage.provider';
 import { OBJECT_STORAGE } from '../storage/object-storage';
 import { AdminController } from './admin.controller';
@@ -80,6 +81,11 @@ describe('Admin review (HTTP contract)', () => {
         AdminJwtStrategy,
         { provide: JwtService, useValue: jwt },
         { provide: AdminService, useValue: {} },
+        {
+          // The admin strategy reads the account's session version (story 11).
+          provide: DatabaseService,
+          useValue: { query: async () => ({ rows: [{ sessionVersion: 0 }] }) },
+        },
         { provide: APP_FILTER, useClass: ApiExceptionFilter },
         { provide: REVIEW_REPOSITORY, useValue: repo },
         { provide: OBJECT_STORAGE, useValue: new FakeStorageProvider(() => NOW) },

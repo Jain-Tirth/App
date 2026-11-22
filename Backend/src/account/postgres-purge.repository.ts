@@ -96,6 +96,9 @@ export class PostgresPurgeRepository implements PurgeRepository {
         `DELETE FROM "ProfileViews" WHERE "viewerId" = $1 OR "viewedId" = $1`,
         [userId],
       );
+      // Reset codes are also ON DELETE CASCADE; deleted explicitly so the
+      // removal does not depend on that FK staying as it is.
+      await client.query(`DELETE FROM "PasswordResetCodes" WHERE "userId" = $1`, [userId]);
       await client.query(`DELETE FROM "Users" WHERE "id" = $1`, [userId]);
 
       return true;

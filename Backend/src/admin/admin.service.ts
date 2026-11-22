@@ -12,6 +12,7 @@ interface AdminUserRow {
   email: string;
   passwordHash: string;
   role: string;
+  sessionVersion: number;
 }
 
 interface DashboardStatsRow {
@@ -31,7 +32,7 @@ export class AdminService {
   async login(dto: AdminLoginDto) {
     const email = dto.email.trim().toLowerCase();
     const result = await this.db.query<AdminUserRow>(
-      'SELECT "id", "name", "email", "passwordHash", "role" FROM "Users" WHERE "email" = $1 AND "role" = $2',
+      'SELECT "id", "name", "email", "passwordHash", "role", "sessionVersion" FROM "Users" WHERE "email" = $1 AND "role" = $2',
       [email, 'admin'],
     );
 
@@ -50,6 +51,7 @@ export class AdminService {
         sub: admin.id,
         email: admin.email,
         role: admin.role,
+        sv: admin.sessionVersion,
       },
       {
         secret: env.admin.jwtSecret,

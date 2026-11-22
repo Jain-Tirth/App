@@ -179,6 +179,10 @@ const envSchema = z
   ACCOUNT_EXPORT_LINK_HOURS: optionalPositiveInt(24),
   ACCOUNT_STEP_UP_MAX_FAILURES: optionalPositiveInt(5),
   ACCOUNT_STEP_UP_WINDOW_MINUTES: optionalPositiveInt(15),
+  PASSWORD_RESET_CODE_MINUTES: optionalPositiveInt(15),
+  PASSWORD_RESET_MAX_ATTEMPTS: optionalPositiveInt(5),
+  PASSWORD_RESET_REQUESTS_PER_EMAIL_PER_HOUR: optionalPositiveInt(5),
+  PASSWORD_RESET_REQUESTS_PER_IP_PER_HOUR: optionalPositiveInt(20),
   REVIEW_SLA_HOURS: optionalPositiveInt(48),
   REVIEW_BUSINESS_DAYS: isoWeekdays('1,2,3,4,5'),
   REVIEW_BUSINESS_START: clockMinutes('09:00'),
@@ -367,6 +371,16 @@ export const env = {
       exportLinkHours: parsed.ACCOUNT_EXPORT_LINK_HOURS,
       stepUpMaxFailures: parsed.ACCOUNT_STEP_UP_MAX_FAILURES,
       stepUpWindowMinutes: parsed.ACCOUNT_STEP_UP_WINDOW_MINUTES,
+    };
+  },
+  get passwordReset() {
+    const parsed = loadEnv();
+
+    return {
+      codeMinutes: parsed.PASSWORD_RESET_CODE_MINUTES,
+      maxAttempts: parsed.PASSWORD_RESET_MAX_ATTEMPTS,
+      requestsPerEmailPerHour: parsed.PASSWORD_RESET_REQUESTS_PER_EMAIL_PER_HOUR,
+      requestsPerIpPerHour: parsed.PASSWORD_RESET_REQUESTS_PER_IP_PER_HOUR,
     };
   },
   get review() {

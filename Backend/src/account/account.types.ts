@@ -71,6 +71,8 @@ export const ACCOUNT_AUDIT_EVENTS = [
   'deletion_cancelled',
   'purge_executed',
   'logout_all',
+  'password_reset_requested',
+  'password_reset_completed',
 ] as const;
 export type AccountAuditEvent = (typeof ACCOUNT_AUDIT_EVENTS)[number];
 
