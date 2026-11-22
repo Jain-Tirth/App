@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+/// <reference types="vite/client" />
 import { describe, expect, it } from 'vitest';
 import { AdminApiError } from './adminApiError';
 import {
@@ -96,11 +95,17 @@ describe('password reset error messages (admin)', () => {
 });
 
 describe('password reset pages render no raw errors', () => {
-  const SRC = join(__dirname, '..');
+  const SOURCES = import.meta.glob<string>(
+    ['../pages/ForgotPasswordPage.tsx', '../pages/ResetPasswordPage.tsx', '../components/FormAlert.tsx'],
+    { query: '?raw', import: 'default', eager: true },
+  );
+  const read = (file: string) => SOURCES[`../${file}`] ?? '';
   const FILES = ['pages/ForgotPasswordPage.tsx', 'pages/ResetPasswordPage.tsx', 'components/FormAlert.tsx'];
 
   it.each(FILES)('%s never reads or renders .message of a caught value', (file) => {
-    const source = readFileSync(join(SRC, file), 'utf8');
+    expect(Object.keys(SOURCES)).toHaveLength(3);
+    const source = read(file);
+    expect(source.length).toBeGreaterThan(0);
     expect(source).not.toMatch(/\b(?:err|error|e|ex|cause)\.message\b/);
     expect(source).not.toMatch(/\.message\s*\}/);
   });
@@ -108,7 +113,7 @@ describe('password reset pages render no raw errors', () => {
   it.each(['pages/ForgotPasswordPage.tsx', 'pages/ResetPasswordPage.tsx'])(
     '%s maps the caught value before setting error state',
     (file) => {
-      const source = readFileSync(join(SRC, file), 'utf8');
+      const source = read(file);
       expect(source).toMatch(/describe(?:Forgot|Reset)PasswordError\(err\)/);
     },
   );
