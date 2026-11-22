@@ -94,7 +94,7 @@ async function rejection(promise: Promise<unknown>): Promise<ApiException> {
 
 async function codeRows(userId: string) {
   const result = await pool.query(
-    `SELECT * FROM "PasswordResetCodes" WHERE "userId" = $1 ORDER BY "createdAt"`,
+    `SELECT * FROM "PasswordResetCodes" WHERE "userId" = $1 ORDER BY "createdAt", "usedAt" NULLS LAST, "id"`,
     [userId],
   );
 
@@ -152,6 +152,7 @@ describe('PasswordResetCodes storage', () => {
   it('invalidates the earlier code when a new one is requested', async () => {
     const member = await seed('user');
     await service.requestReset('member', member.email, context(freshIp()));
+    now = new Date(now.getTime() + 2000);
     await service.requestReset('member', member.email, context(freshIp()));
 
     const rows = await codeRows(member.id);
