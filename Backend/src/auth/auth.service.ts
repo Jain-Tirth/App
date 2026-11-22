@@ -5,10 +5,12 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import type { StringValue } from 'ms';
+import type { ClientRequestContext } from '../common/request-context';
+import { env } from '../config/env';
+import { ConsentsService } from '../consents/consents.service';
 import { DatabaseService } from '../database/database.service';
 import { AuthTokens, AuthUserResponse, AuthenticatedUser, Role, AccountStatus, ProfileCreatedBy, Gender } from './auth.types';
 import { LoginDto } from './dto/login.dto';
@@ -41,11 +43,19 @@ export class AuthService {
   constructor(
     private readonly db: DatabaseService,
     private readonly jwtService: JwtService,
-    private readonly configService: ConfigService,
     private readonly otpService: OtpService,
+    private readonly consentsService: ConsentsService,
   ) {}
 
-  async register(registerDto: RegisterDto) {
+  async register(
+    registerDto: RegisterDto,
+    context: ClientRequestContext = { ip: '', userAgent: '' },
+  ) {
+    const acceptedConsents =
+      await this.consentsService.validateRegistrationConsents(
+        registerDto.consents ?? [],
+      );
+
     const email = registerDto.email.trim().toLowerCase();
     const mobile = this.normalizeMobile(
       registerDto.countryCode,
@@ -55,15 +65,36 @@ export class AuthService {
 
     let user: DbUserRow;
     try {
-      const rows = await this.db.callFunction<DbUserRow>('fn_register_user', [
-        registerDto.fullName.trim(),
-        email,
-        passwordHash,
-        mobile,
-        registerDto.profileCreatedBy,
-        registerDto.gender ?? null,
-      ]);
-      user = rows[0];
+      user = await this.db.transaction(async (client) => {
+        const rows = await this.db.callFunction<DbUserRow>(
+          'fn_register_user',
+          [
+            registerDto.fullName.trim(),
+            email,
+            passwordHash,
+            mobile,
+            registerDto.profileCreatedBy,
+            registerDto.gender ?? null,
+          ],
+          client,
+        );
+        const createdUser = rows[0];
+
+        // The account and its consent evidence commit together: a failure here
+        // rolls the user row back, so a retry cannot hit USER_EXISTS on an
+        // account that has no consent records.
+        await this.consentsService.recordRegistrationConsents(
+          { id: createdUser.id, name: createdUser.name },
+          acceptedConsents,
+          {
+            ...context,
+            language: registerDto.language ?? context.language,
+          },
+          client,
+        );
+
+        return createdUser;
+      });
     } catch (error: any) {
       if (error?.message?.includes('USER_EXISTS')) {
         throw new ConflictException('An account already exists with these details.');
@@ -227,7 +258,7 @@ export class AuthService {
       payload = await this.jwtService.verifyAsync<AuthenticatedUser>(
         refreshTokenDto.refreshToken,
         {
-          secret: this.configService.getOrThrow<string>('JWT_REFRESH_SECRET'),
+          secret: env.jwt.refreshSecret,
         },
       );
     } catch {
@@ -302,18 +333,12 @@ export class AuthService {
 
     const [accessToken, refreshToken] = await Promise.all([
       this.jwtService.signAsync(payload, {
-        secret: this.configService.getOrThrow<string>('JWT_SECRET'),
-        expiresIn: this.configService.get<string>(
-          'JWT_EXPIRES_IN',
-          '7d',
-        ) as StringValue,
+        secret: env.jwt.secret,
+        expiresIn: env.jwt.expiresIn as StringValue,
       }),
       this.jwtService.signAsync(payload, {
-        secret: this.configService.getOrThrow<string>('JWT_REFRESH_SECRET'),
-        expiresIn: this.configService.get<string>(
-          'JWT_REFRESH_EXPIRES_IN',
-          '30d',
-        ) as StringValue,
+        secret: env.jwt.refreshSecret,
+        expiresIn: env.jwt.refreshExpiresIn as StringValue,
       }),
     ]);
 
@@ -340,7 +365,7 @@ export class AuthService {
   }
 
   private includeOtpInResponse(): boolean {
-    return this.configService.get<string>('NODE_ENV') !== 'production';
+    return !env.isProduction;
   }
 
   private normalizeMobile(countryCode: string, mobileNumber: string): string {
