@@ -224,6 +224,106 @@ paths:
                     requestId: 7d0c6c3e-0f0b-4b0e-9f5e-2f1f3f2f1a12
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: '`PROFILE_LOCKED_IN_REVIEW`: the profile is `submitted`; withdraw it before editing (the same applies to `PUT /profiles/step-2` to `step-5`). A body carrying `status`, `accountStatus`, `profileReviewStatus` or `reviewStatus` is 400 `VALIDATION_ERROR`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /profiles/submit:
+    post:
+      tags: [Profiles]
+      summary: Submit the profile for review (or resubmit after requested changes)
+      description: |
+        Moves `draft` or `needsChanges` to `submitted` and starts the review SLA
+        clock (`submittedAt`). Steps 1 to 5, the current required consents, the
+        age gate and the KYC photo and ID must all be in place; otherwise 409
+        `SUBMISSION_INCOMPLETE` with `details.missing` (for example `step-3`,
+        `ageGate`, `consent`, `kycPhoto`, `kycId`) and nothing changes. A repeat
+        call while `submitted` is a no-op that returns the same `submittedAt`.
+        From `approved` or `rejected` the answer is 409
+        `INVALID_STATUS_TRANSITION`. Takes no request body.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The profile is submitted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileSubmissionResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: '`SUBMISSION_INCOMPLETE` (`details.missing` lists the items) or `INVALID_STATUS_TRANSITION` (`details.status`, `details.event`)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                incomplete:
+                  value:
+                    code: SUBMISSION_INCOMPLETE
+                    message: The profile is missing required items.
+                    details: { missing: [step-3, kycPhoto] }
+                    requestId: 7d0c6c3e-0f0b-4b0e-9f5e-2f1f3f2f1a21
+  /profiles/withdraw:
+    post:
+      tags: [Profiles]
+      summary: Withdraw a submitted profile back to draft
+      description: |
+        Moves `submitted` to `draft`; the profile leaves the admin queue and the
+        SLA clock is cleared (`submittedAt` is null). From any other status the
+        answer is 409 `INVALID_STATUS_TRANSITION`. Takes no request body.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The profile is a draft again
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileSubmissionResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: '`INVALID_STATUS_TRANSITION`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /profiles/matches:
+    get:
+      tags: [Profiles]
+      summary: Active matches (approved members only)
+      description: |
+        Discovery and engagement endpoints are gated on the server. While the
+        member's `profileReviewStatus` is not `approved` the answer is 403
+        `PROFILE_NOT_APPROVED` with `details.status` set to the current status.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The matches
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: '`PROFILE_NOT_APPROVED`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                notApproved:
+                  value:
+                    code: PROFILE_NOT_APPROVED
+                    message: Your profile must be approved before you can use this feature.
+                    details: { status: submitted }
+                    requestId: 7d0c6c3e-0f0b-4b0e-9f5e-2f1f3f2f1a22
   /kyc/verification:
     post:
       tags: [KYC]
@@ -459,13 +559,243 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/profiles/pending:
+    get:
+      tags: [Admin review]
+      summary: Review queue, oldest submission first
+      description: |
+        Members whose photo and ID are both uploaded and whose case is in
+        `needsReview`. `slaRemainingHours` counts business hours only (see
+        `REVIEW_*` settings) and may be negative. `slaState` is `ok` under 36
+        business hours, `atRisk` from 36, `overdue` from 48. The SLA is an
+        internal admin measure and is never sent to members.
+      security:
+        - adminBearerAuth: []
+      responses:
+        '200':
+          description: The queue
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewQueue'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+  /admin/profiles/{userId}:
+    get:
+      tags: [Admin review]
+      summary: Review workspace for one member
+      description: |
+        Photo (short-lived signed URL), ID document (reference to the audited
+        `id-document` endpoint), document type, ID number masked to its last 4
+        characters, member-entered name and date of birth, computed age and the
+        age-gate result (men 21, women 18). Viewing does not change any status.
+      security:
+        - adminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: The workspace
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewWorkspace'
+        '400':
+          $ref: '#/components/responses/AdminBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/AdminNotFound'
+  /admin/profiles/{userId}/id-document:
+    get:
+      tags: [Admin review]
+      summary: Open the member's ID document
+      description: |
+        Returns a short-lived signed URL (10 minutes). Every call writes an
+        `AdminAuditLog` row with action `VIEW_DOCUMENT`, the admin id, request
+        id, IP and user agent.
+      security:
+        - adminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: Signed URL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, expiresAt, contentType]
+                properties:
+                  url:
+                    type: string
+                  expiresAt:
+                    type: string
+                    format: date-time
+                  contentType:
+                    type: string
+        '400':
+          $ref: '#/components/responses/AdminBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/AdminNotFound'
+  /admin/profiles/{userId}/approve:
+    patch:
+      tags: [Admin review]
+      summary: Approve the submission
+      description: |
+        `reasonCode` is optional but, when sent, must be one of the eleven
+        codes. Recorded with the audit row in one transaction. Allowed only when
+        the member is pending and the case is in `needsReview`.
+      security:
+        - adminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewDecisionRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/ReviewDecisionDone'
+        '400':
+          $ref: '#/components/responses/AdminBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/AdminNotFound'
+        '409':
+          $ref: '#/components/responses/AdminInvalidTransition'
+  /admin/profiles/{userId}/reject:
+    patch:
+      tags: [Admin review]
+      summary: Reject the submission
+      description: |
+        `reasonCode` is required (any of the eleven codes); a missing or unknown
+        code is 400 `INVALID_REASON_CODE` with the allowed values in `details`.
+        This replaces the earlier free-text `reason` field. `notes` is at most
+        500 characters.
+      security:
+        - adminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewDecisionRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/ReviewDecisionDone'
+        '400':
+          $ref: '#/components/responses/AdminBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/AdminNotFound'
+        '409':
+          $ref: '#/components/responses/AdminInvalidTransition'
+  /admin/profiles/{userId}/request-changes:
+    patch:
+      tags: [Admin review]
+      summary: Ask the member to fix flagged sections
+      description: |
+        `reasonCode` is required and may not be `under-age` or
+        `duplicate-account` (400 `INVALID_REASON_CODE`). `notes` (1 to 500
+        characters after trim) and `sections` (at least one of `step-1` to
+        `step-5`) are required. The member sees the decision in
+        `GET /profiles/me` under `profile.user.reviewDecision`.
+      security:
+        - adminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewDecisionRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/ReviewDecisionDone'
+        '400':
+          $ref: '#/components/responses/AdminBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/AdminNotFound'
+        '409':
+          $ref: '#/components/responses/AdminInvalidTransition'
+  /admin/profiles/{userId}/reopen:
+    post:
+      tags: [Admin review]
+      summary: Reopen a rejected profile so the member can resubmit
+      description: |
+        Allowed only from `rejected`; moves the profile to `needsChanges` and
+        `accountStatus` to `pending`, so the member can edit and `POST
+        /profiles/submit` again with the earlier data kept. `reasonCode` is
+        required (any of the eleven codes; 400 `INVALID_REASON_CODE` otherwise).
+        `notes` is at most 500 characters. Exactly one audit row is written
+        (action `REOPEN_PROFILE`). From any other status the answer is 409
+        `INVALID_STATUS_TRANSITION` and nothing is written. `status`,
+        `accountStatus`, `profileReviewStatus` and `adminId` in the body are 400.
+      security:
+        - adminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReopenProfileRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/ReviewDecisionDone'
+        '400':
+          $ref: '#/components/responses/AdminBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/AdminNotFound'
+        '409':
+          $ref: '#/components/responses/AdminInvalidTransition'
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    adminBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token from POST /admin/login (admin secret)
   parameters:
+    UserId:
+      name: userId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
     MediaId:
       name: mediaId
       in: path
@@ -474,6 +804,36 @@ components:
         type: string
         format: uuid
   responses:
+    AdminBadRequest:
+      description: '`VALIDATION_ERROR` (malformed `userId`, unknown or forbidden body field, notes over 500 characters, empty notes or sections) or `INVALID_REASON_CODE` (allowed values in `details.allowed`)'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    AdminForbidden:
+      description: A valid member token; the admin role is required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    AdminNotFound:
+      description: '`NOT_FOUND`: no such member or no submission'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    AdminInvalidTransition:
+      description: '`INVALID_STATUS_TRANSITION`: the profile is not in review (already decided, blocked or never submitted); nothing was written'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    ReviewDecisionDone:
+      description: Decision recorded
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ReviewDecisionResult'
     KycBadRequest:
       description: '`VALIDATION_ERROR`: unknown field or malformed value, with field-level `details.issues`'
       content:
@@ -505,6 +865,36 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
   schemas:
+    ProfileReviewStatus:
+      type: string
+      enum: [draft, submitted, approved, needsChanges, rejected]
+      description: |
+        Review state of a member's profile. Transitions: draft to submitted
+        (submit), submitted to draft (withdraw), submitted to approved,
+        needsChanges or rejected (admin), needsChanges to submitted (resubmit),
+        rejected to needsChanges (admin reopen). Also returned by
+        `GET /profiles/me` as `profile.user.profileReviewStatus`.
+    ProfileSubmissionResult:
+      type: object
+      required: [status, submittedAt]
+      properties:
+        status:
+          $ref: '#/components/schemas/ProfileReviewStatus'
+        submittedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Start of the review SLA clock; null while the profile is a draft
+    ReopenProfileRequest:
+      type: object
+      required: [reasonCode]
+      additionalProperties: false
+      properties:
+        reasonCode:
+          type: string
+        notes:
+          type: string
+          maxLength: 500
     SavePersonalDetailsRequest:
       type: object
       required: [gender, dateOfBirth]
@@ -702,6 +1092,139 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ConsentRecord'
+    ReviewReasonCode:
+      type: string
+      enum:
+        - unreadable-document
+        - expired-document
+        - name-mismatch
+        - photo-mismatch
+        - under-age
+        - prohibited-content
+        - incomplete-profile
+        - duplicate-account
+        - suspicious-activity
+        - terms-violation
+        - other
+    ReviewQueue:
+      type: object
+      required: [total, profiles]
+      properties:
+        total:
+          type: integer
+        profiles:
+          type: array
+          items:
+            type: object
+            required: [userId, profileUid, name, submittedAt, slaRemainingHours, slaState]
+            properties:
+              userId:
+                type: string
+                format: uuid
+              profileUid:
+                type: string
+                nullable: true
+              name:
+                type: string
+              submittedAt:
+                type: string
+                format: date-time
+              slaRemainingHours:
+                type: number
+                description: Business hours left; negative when overdue
+              slaState:
+                type: string
+                enum: [ok, atRisk, overdue]
+    ReviewWorkspace:
+      type: object
+      required: [userId, name, ageCheck, photo, idDocument]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        profileUid:
+          type: string
+          nullable: true
+        name:
+          type: string
+        dateOfBirth:
+          type: string
+          format: date
+          nullable: true
+        age:
+          type: integer
+          nullable: true
+        ageCheck:
+          type: string
+          enum: [pass, fail]
+        accountStatus:
+          type: string
+        kycStatus:
+          type: string
+          nullable: true
+        submittedAt:
+          type: string
+          format: date-time
+          nullable: true
+        documentType:
+          type: string
+          nullable: true
+        idNumberMasked:
+          type: string
+          nullable: true
+          example: '****9012'
+        photo:
+          type: object
+          required: [url, expiresAt, contentType]
+          properties:
+            url:
+              type: string
+            expiresAt:
+              type: string
+              format: date-time
+            contentType:
+              type: string
+        idDocument:
+          type: object
+          required: [href, contentType]
+          properties:
+            href:
+              type: string
+              description: Audited endpoint that returns the signed URL
+            contentType:
+              type: string
+    ReviewDecisionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reasonCode:
+          $ref: '#/components/schemas/ReviewReasonCode'
+        notes:
+          type: string
+          maxLength: 500
+        sections:
+          type: array
+          items:
+            type: string
+            enum: [step-1, step-2, step-3, step-4, step-5]
+    ReviewDecisionResult:
+      type: object
+      required: [message, userId, decision, statusBefore, statusAfter]
+      properties:
+        message:
+          type: string
+        userId:
+          type: string
+          format: uuid
+        decision:
+          type: string
+          enum: [approve, reject, requestChanges]
+        reasonCode:
+          $ref: '#/components/schemas/ReviewReasonCode'
+        statusBefore:
+          type: string
+        statusAfter:
+          type: string
     ErrorEnvelope:
       type: object
       required: [code, message, details, requestId]
