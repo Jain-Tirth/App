@@ -7,6 +7,7 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  MaxLength,
   Length,
   Matches,
   ValidateNested,
@@ -81,4 +82,10 @@ export class RegisterDto {
   @ValidateNested({ each: true })
   @Type(() => RegisterConsentDto)
   consents?: RegisterConsentDto[];
+
+  /** Invite code from a referral link. Unknown codes are ignored and never block signup. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  referralCode?: string;
 }

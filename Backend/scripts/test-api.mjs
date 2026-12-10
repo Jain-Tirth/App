@@ -35,7 +35,10 @@ function bootBackend() {
       PORT: String(TEST_API_PORT),
       NODE_ENV: 'development',
       STORAGE_PROVIDER: 'fake',
-      KYC_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64')
+      KYC_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'),
+      TRUST_PROXY_HOPS: '1',
+      ADMIN_ID_VIEWS_PER_HOUR: '1000',
+      REVENUECAT_WEBHOOK_SECRET: 'test-revenuecat-secret'
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

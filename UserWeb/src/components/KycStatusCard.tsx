@@ -103,12 +103,6 @@ export function KycStatusCard({
         {info.detail}
       </p>
 
-      {verification.idNumberLast4 ? (
-        <p data-testid="kyc-id-last4" className="mt-2 text-sm text-brand-charcoal">
-          ID number ending ••••{verification.idNumberLast4}
-        </p>
-      ) : null}
-
       {verification.media.length > 0 ? (
         <div className="mt-3 flex flex-wrap gap-3">
           {verification.media.map((media) => (

@@ -3,9 +3,15 @@ import { cn } from '../../lib/utils';
 
 export const Table = React.forwardRef<
   HTMLTableElement,
-  React.HTMLAttributes<HTMLTableElement>
->(({ className, ...props }, ref) => (
-  <div className="relative w-full overflow-auto">
+  React.HTMLAttributes<HTMLTableElement> & {
+    /** When set, the scroll box is a named, focusable region so keyboard users can scroll a wide table on a narrow screen. */
+    scrollLabel?: string;
+  }
+>(({ className, scrollLabel, ...props }, ref) => (
+  <div
+    className="relative w-full overflow-auto"
+    {...(scrollLabel ? { role: 'region', 'aria-label': scrollLabel, tabIndex: 0 } : {})}
+  >
     <table
       ref={ref}
       className={cn('w-full caption-bottom text-sm', className)}
@@ -98,7 +104,7 @@ export const TableCaption = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <caption
     ref={ref}
-    className={cn('mt-4 text-xs text-neutral-500', className)}
+    className={cn('mt-4 text-xs text-neutral-400', className)}
     {...props}
   />
 ));

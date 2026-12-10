@@ -112,6 +112,26 @@ export function Dashboard({ token, adminName, onLogout }: DashboardProps) {
             <Button variant="outline" size="sm" onClick={() => navigate('/interest-cooldown')}>
               Interest cooldown
             </Button>
+            <nav aria-label="Admin tools" className="flex flex-wrap gap-2">
+              {[
+                ['/reports', 'Reports'],
+                ['/support', 'Support'],
+                ['/security', 'Security alerts'],
+                ['/operations', 'Operations'],
+                ['/broadcasts', 'Announcements'],
+                ['/success-stories', 'Success stories'],
+                ['/analytics', 'Analytics'],
+                ['/elite', 'Elite clients'],
+                ['/events', 'Live events'],
+                ['/recovery', 'Account recovery'],
+                ['/taxonomy', 'Profile lists'],
+                ['/billing', 'Billing'],
+              ].map(([path, label]) => (
+                <Button key={path} variant="outline" size="sm" onClick={() => navigate(path)}>
+                  {label}
+                </Button>
+              ))}
+            </nav>
             <Button
               variant="outline"
               size="sm"
@@ -147,13 +167,13 @@ export function Dashboard({ token, adminName, onLogout }: DashboardProps) {
                   <span className="text-xs font-medium uppercase tracking-wider text-neutral-400">
                     {item.label}
                   </span>
-                  <Icon className="h-4 w-4 text-neutral-500" />
+                  <Icon className="h-4 w-4 text-neutral-400" />
                 </div>
                 <div className="mt-4">
                   <div className="text-3xl font-semibold tracking-tight text-white font-mono">
                     {item.value}
                   </div>
-                  <p className="mt-1 text-xs text-neutral-500">{item.description}</p>
+                  <p className="mt-1 text-xs text-neutral-400">{item.description}</p>
                 </div>
               </Card>
             );

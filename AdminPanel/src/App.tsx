@@ -7,6 +7,18 @@ import { PASSWORD_CHANGED_NOTICE } from './errors/messages';
 import { Dashboard } from './pages/Dashboard';
 import { ReviewPage } from './pages/ReviewPage';
 import { InterestCooldownPage } from './pages/InterestCooldownPage';
+import { OperationsPage } from './pages/OperationsPage';
+import { SupportQueuePage, SupportTicketPage } from './pages/SupportQueuePage';
+import { BroadcastsPage } from './pages/BroadcastsPage';
+import { SuccessStoriesPage } from './pages/SuccessStoriesPage';
+import { AnalyticsPage } from './pages/AnalyticsPage';
+import { ElitePage } from './pages/ElitePage';
+import { EventsPage } from './pages/EventsPage';
+import { RecoveryPage } from './pages/RecoveryPage';
+import { TaxonomyPage } from './pages/TaxonomyPage';
+import { SecurityAlertsPage } from './pages/SecurityAlertsPage';
+import { BillingPage } from './pages/BillingPage';
+import { ReportDetailPage, ReportsPage } from './pages/ReportsPage';
 
 export default function App() {
   const [token, setToken] = useState<string | null>(
@@ -67,6 +79,26 @@ export default function App() {
         path="/interest-cooldown"
         element={token ? <InterestCooldownPage token={token} /> : <Navigate to="/login" replace />}
       />
+      {(
+        [
+          ['/operations', OperationsPage],
+          ['/support', SupportQueuePage],
+          ['/support/:ticketId', SupportTicketPage],
+          ['/broadcasts', BroadcastsPage],
+          ['/success-stories', SuccessStoriesPage],
+          ['/analytics', AnalyticsPage],
+          ['/elite', ElitePage],
+          ['/events', EventsPage],
+          ['/recovery', RecoveryPage],
+          ['/taxonomy', TaxonomyPage],
+          ['/security', SecurityAlertsPage],
+          ['/billing', BillingPage],
+          ['/reports', ReportsPage],
+          ['/reports/:reportId', ReportDetailPage],
+        ] as const
+      ).map(([path, Page]) => (
+        <Route key={path} path={path} element={token ? <Page token={token} /> : <Navigate to="/login" replace />} />
+      ))}
       <Route
         path="/profiles"
         element={token ? <ReviewPage token={token} /> : <Navigate to="/login" replace />}

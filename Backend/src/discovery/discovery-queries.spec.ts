@@ -100,4 +100,10 @@ describe('discovery queries', () => {
     expect(text).toContain('"HiddenProfiles"');
     expect(values).toEqual([CALLER, 21, 18, 9]);
   });
+
+  it('orders the daily set by the ranking experiment variant, random by default', () => {
+    expect(buildRecommendationInsert(CALLER, { male: 21, female: 18 }, 9).text).toContain('ORDER BY random()');
+    expect(buildRecommendationInsert(CALLER, { male: 21, female: 18 }, 9, 'newest').text).toContain('ORDER BY p."createdAt" DESC, random()');
+    expect(buildRecommendationInsert(CALLER, { male: 21, female: 18 }, 9, 'complete').text).toContain('ORDER BY p."profileCompletePct" DESC, random()');
+  });
 });

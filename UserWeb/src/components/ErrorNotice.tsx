@@ -7,13 +7,10 @@ interface ErrorNoticeProps {
   className?: string;
 }
 
-/**
- * Renders a mapped error. The support reference (request id) sits on its own
- * small line and is never part of the sentence.
- */
+/** Renders a mapped error: the friendly sentence only. The request id is never shown to members. */
 export function ErrorNotice({ error, testId = 'form-error', className = '' }: ErrorNoticeProps) {
   if (!error) return null;
-  const { message: text, reference } = error;
+  const { message: text } = error;
   return (
     <div
       role="alert"
@@ -25,11 +22,6 @@ export function ErrorNotice({ error, testId = 'form-error', className = '' }: Er
         <p data-testid={`${testId}-text`} className="font-medium">
           {text}
         </p>
-        {reference ? (
-          <p data-testid={`${testId}-reference`} className="mt-1 text-xs text-red-800">
-            Reference: {reference}
-          </p>
-        ) : null}
       </div>
     </div>
   );

@@ -1,8 +1,8 @@
-import { HttpStatus, Inject, Injectable } from '@nestjs/common';
+import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
 import { ApiException } from '../../common/api-error';
 import { evaluateAgeGate, type AgeMinimums } from '../../profiles/age-gate';
 import { transitionKycStatus } from '../../kyc/kyc.domain';
-import { KYC_URL_TTL_SECONDS, type KycStatus } from '../../kyc/kyc.types';
+import { KYC_MAX_FILE_BYTES, KYC_URL_TTL_SECONDS, type KycStatus } from '../../kyc/kyc.types';
 import { transitionProfileStatus } from '../../profiles/profile-status';
 import {
   OBJECT_STORAGE,
@@ -29,6 +29,20 @@ import {
 
 export const REVIEW_BUSINESS_HOURS = Symbol('REVIEW_BUSINESS_HOURS');
 export const REVIEW_AGE_MINIMUMS = Symbol('REVIEW_AGE_MINIMUMS');
+export const REVIEW_ID_VIEW_POLICY = Symbol('REVIEW_ID_VIEW_POLICY');
+
+/**
+ * SEC-17 bulk ID views: past `perHour` views by one admin in the last hour, each further view needs a written
+ * reason (kept in the audit row) and `onBeyondLimit` counts it as a security signal, which raises an alert.
+ */
+export interface IdViewPolicy {
+  perHour: number;
+  onBeyondLimit(): Promise<void>;
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+export const ID_VIEW_REASON_MIN = 5;
+export const ID_VIEW_REASON_MAX = 300;
 
 export interface DecisionRequest {
   reasonCode?: string;
@@ -59,6 +73,7 @@ export class AdminReviewService {
     @Inject(REVIEW_CLOCK) private readonly clock: () => Date,
     @Inject(REVIEW_BUSINESS_HOURS) private readonly hours: BusinessHoursConfig,
     @Inject(REVIEW_AGE_MINIMUMS) private readonly minimums: AgeMinimums,
+    @Optional() @Inject(REVIEW_ID_VIEW_POLICY) private readonly idViews?: IdViewPolicy,
   ) {}
 
   async listQueue(): Promise<{ total: number; profiles: QueueItem[] }> {
@@ -82,6 +97,8 @@ export class AdminReviewService {
     const subject = await this.requireSubmission(userId);
     const photo = subject.photo as NonNullable<ReviewSubject['photo']>;
     const idDocument = subject.idDocument as NonNullable<ReviewSubject['idDocument']>;
+    await this.assertFileUnchanged(photo);
+    await this.assertFileUnchanged(idDocument);
     const photoUrl = await this.storage.createReadUrl({
       key: photo.storageKey,
       expiresInSeconds: KYC_URL_TTL_SECONDS,
@@ -112,18 +129,47 @@ export class AdminReviewService {
     };
   }
 
+  /**
+   * The member's upload link stays usable for a few minutes, so a file could be replaced after it was checked.
+   * Before a reviewer is shown it, the stored bytes are compared with the checksum recorded at the check.
+   */
+  private async assertFileUnchanged(media: { storageKey: string; checksum?: string | null }): Promise<void> {
+    if (!media.checksum) return;
+    const stored = await this.storage.inspect(media.storageKey, KYC_MAX_FILE_BYTES + 1);
+    // A missing file is not a swap (the signed link would simply fail to open); different bytes under the same key are.
+    if (stored && stored.sha256Hex !== media.checksum.toLowerCase()) {
+      throw new ApiException(
+        HttpStatus.CONFLICT,
+        'KYC_FILE_CHANGED',
+        'This file changed after it was checked. Ask the member to upload it again.',
+      );
+    }
+  }
+
   /** Every call that hands out the ID image is audited before the URL is returned. */
-  async openIdDocument(userId: string, adminId: string, audit: AuditContext) {
+  async openIdDocument(userId: string, adminId: string, audit: AuditContext, reason?: string) {
     const subject = await this.requireSubmission(userId);
     const idDocument = subject.idDocument as NonNullable<ReviewSubject['idDocument']>;
+    await this.assertFileUnchanged(idDocument);
     const now = this.clock();
+    const why = reason?.trim() ? reason.trim().slice(0, ID_VIEW_REASON_MAX) : undefined;
 
-    await this.repository.recordDocumentView({
-      adminId,
-      targetId: userId,
-      audit,
-      now,
-    });
+    const entry = { adminId, targetId: userId, audit, now, ...(why && why.length >= ID_VIEW_REASON_MIN ? { reason: why } : {}) };
+    if (this.idViews) {
+      // Counting and recording happen together, so parallel requests cannot all slip under the limit.
+      const outcome = await this.repository.recordDocumentViewWithinLimit(entry, new Date(now.getTime() - HOUR_MS), this.idViews.perHour);
+      if (outcome === 'needsReason') {
+        throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          'ID_VIEW_REASON_REQUIRED',
+          'You have opened many ID documents in the last hour. Give a reason to open another.',
+          { limit: this.idViews.perHour },
+        );
+      }
+      if (outcome === 'beyondLimit') await this.idViews.onBeyondLimit();
+    } else {
+      await this.repository.recordDocumentView({ ...entry, ...(why ? { reason: why } : {}) });
+    }
 
     const signed = await this.storage.createReadUrl({
       key: idDocument.storageKey,

@@ -1,0 +1,10 @@
+{
+  "name": "@dhobi/core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Logic shared by the web app and the mobile app: types, error messages, formatters and rules that use no browser or native API.",
+  "type": "module",
+  "exports": {
+    "./*": "./src/*.ts"
+  }
+}

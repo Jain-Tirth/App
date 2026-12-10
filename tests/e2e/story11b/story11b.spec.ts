@@ -553,14 +553,10 @@ for (const app of APPS) {
     // ---------------- AC11 axe ----------------
     test(`AC11 ${app.key}: axe zero serious or critical on forgot and reset in idle, error and success states`, async ({ page }) => {
       const a = await app.mk();
-      // On the login page the pre-existing footer line "Strictly authorized personnel only" (text-neutral-600 on black, `.mt-6`)
-      // fails colour contrast in AdminPanel; that sentence is not part of story 11b, so it is excluded and reported separately.
-      const scan = async (label: string, skipFooter = false) => {
+      // The AdminPanel login footer used to fail colour contrast and was skipped here; it is fixed (text-neutral-400), so nothing is skipped.
+      const scan = async (label: string) => {
         const r = await new AxeBuilder({ page }).analyze();
-        const bad = r.violations
-          .filter((v) => v.impact === 'serious' || v.impact === 'critical')
-          .map((v) => ({ ...v, nodes: v.nodes.filter((n) => !(skipFooter && n.target.join(' ') === '.mt-6')) }))
-          .filter((v) => v.nodes.length > 0);
+        const bad = r.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
         expect(bad.map((v) => `${label}: ${v.id} ${v.impact} ${v.nodes.map((n) => n.target.join(' ')).join('|')}`), label).toEqual([]);
       };
       await page.goto(`${app.base}/forgot-password`);
@@ -584,7 +580,7 @@ for (const app of APPS) {
       const pw2 = newPw();
       expect([200, 201]).toContain(await submitReset(page, code, pw2));
       await expect(page.getByTestId('login-notice')).toBeVisible();
-      await scan('login with success notice', true);
+      await scan('login with success notice');
     });
 
     test(`AC11 ${app.key}: focus after server failure on forgot and focus on success lands on a real element`, async ({ page }) => {

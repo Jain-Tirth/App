@@ -5,6 +5,7 @@ import { env } from '../config/env';
 import { ConsentsModule } from '../consents/consents.module';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { LoginCodesService } from './login-codes.service';
 import { OtpService } from './otp.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
 
@@ -17,7 +18,7 @@ import { JwtStrategy } from './strategies/jwt.strategy';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, OtpService, JwtStrategy],
+  providers: [AuthService, OtpService, LoginCodesService, JwtStrategy],
   exports: [AuthService],
 })
 export class AuthModule {}

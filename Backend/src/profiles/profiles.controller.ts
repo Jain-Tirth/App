@@ -37,6 +37,12 @@ export class ProfilesController {
     return this.profilesService.getMyProfile(user);
   }
 
+  /** What is still missing before the member can submit (the incomplete-profile banner). */
+  @Get('me/checklist')
+  getChecklist(@CurrentUser() user: AuthenticatedUser) {
+    return this.submissionService.checklist(user.sub);
+  }
+
   @UseGuards(ApprovedProfileGuard)
   @Get('matches')
   getActiveMatches(@CurrentUser() user: AuthenticatedUser) {

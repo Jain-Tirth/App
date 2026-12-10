@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { useSearchParams } from 'react-router-dom';
 import { Sparkles } from 'lucide-react';
 import { api } from '../api';
+import { track } from '../lib/analytics';
 import { hasErrorCode } from '../apiError';
 import { describeError, type FriendlyError } from '../errors/messages';
 import {
@@ -195,13 +196,14 @@ export function DiscoverySection({ token, onLogout }: DiscoverySectionProps) {
           </Card>
         ) : (
           <ul className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3" data-testid="recommendations-list">
-            {recs.map((card) => (
+            {recs.map((card, index) => (
               <ProfileCard
                 key={card.profileRef}
                 card={card}
                 backSearch={activeQuery}
                 token={token}
                 onLogout={onLogout}
+                onOpen={() => track(token, 'recommendation_opened', { position: index + 1 })}
               />
             ))}
           </ul>

@@ -6,6 +6,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -16,8 +17,10 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { getClientIp, getUserAgent } from '../common/request-context';
 import { AdminJwtAuthGuard } from './admin-jwt-auth.guard';
-import { AdminLoginDto } from './dto/admin-login.dto';
+import { proxyCountry } from './admin-step-up';
+import { AdminLoginDto, AdminLoginVerifyDto } from './dto/admin-login.dto';
 import { ReopenProfileDto } from './dto/reopen-profile.dto';
+import { IdDocumentQueryDto } from './dto/id-document-query.dto';
 import { ReviewDecisionDto } from './dto/review-decision.dto';
 import { AdminService } from './admin.service';
 import { AdminReviewService } from './review/review.service';
@@ -40,8 +43,14 @@ export class AdminController {
   ) {}
 
   @Post('login')
-  login(@Body() dto: AdminLoginDto) {
-    return this.adminService.login(dto);
+  login(@Body() dto: AdminLoginDto, @Req() request: Request & { requestId?: string }) {
+    return this.adminService.login(dto, { ...auditContext(request), country: proxyCountry(request) });
+  }
+
+  /** SEC-17: the emailed code for a sign-in from a new device. */
+  @Post('login/verify')
+  verifyLogin(@Body() dto: AdminLoginVerifyDto, @Req() request: Request & { requestId?: string }) {
+    return this.adminService.verifyLogin(dto, { ...auditContext(request), country: proxyCountry(request) });
   }
 
   @UseGuards(AdminJwtAuthGuard, RolesGuard)
@@ -70,6 +79,7 @@ export class AdminController {
   @Get('profiles/:userId/id-document')
   openIdDocument(
     @Param('userId', UserIdPipe) userId: string,
+    @Query() query: IdDocumentQueryDto,
     @CurrentUser() adminUser: AuthenticatedUser,
     @Req() request: Request,
   ) {
@@ -77,6 +87,7 @@ export class AdminController {
       userId,
       adminUser.sub,
       auditContext(request),
+      query.reason,
     );
   }
 

@@ -1,3 +1,4 @@
+import { describeError } from './errors/messages';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, api, onProfileNotApproved, putToStorage, request } from './api';
 
@@ -100,6 +101,26 @@ describe('request', () => {
     const headers = init.headers as Record<string, string>;
     expect(headers.Authorization).toBe('Bearer tok');
     expect(headers['Content-Type']).toBe('application/json');
+  });
+
+  it('says which build is calling, so the server can ask an old one to update', async () => {
+    const fetchMock = mockFetch(() => new Response('{}', { status: 200 }));
+    await request('/x', {}, 'tok');
+    const headers = fetchMock.mock.calls[0][1].headers as Record<string, string>;
+    expect(headers['X-App-Platform']).toBe('web');
+    expect(headers['X-App-Version']).toMatch(/^\d+\.\d+\.\d+$/);
+  });
+
+  it('turns maintenance and update-required answers into plain sentences', async () => {
+    for (const [status, code, words] of [
+      [503, 'MAINTENANCE', 'improvements'],
+      [426, 'UPGRADE_REQUIRED', 'newer version'],
+    ] as const) {
+      mockFetch(() => new Response(JSON.stringify({ code, message: 'x', details: null, requestId: 'r' }), { status }));
+      const error = await failure(request('/x', {}, 'tok'));
+      expect(error.code).toBe(code);
+      expect(describeError(error, 'billing').message).toContain(words);
+    }
   });
 });
 

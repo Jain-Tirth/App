@@ -1,7 +1,9 @@
-import { useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { referralCodeFrom } from '../lib/referrals';
 import { Eye, EyeOff } from 'lucide-react';
 import { api } from '../api';
+import { signupReady } from '../lib/wizard';
 import { hasErrorCode } from '../apiError';
 import { Card } from '../components/Card';
 import { ConsentChecklist } from '../components/ConsentChecklist';
@@ -59,7 +61,18 @@ export function SignupPage({ onRegistered }: SignupPageProps) {
   const [error, setError] = useState<FriendlyError | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const [searchParams] = useSearchParams();
+  const referralCode = referralCodeFrom(searchParams.get('ref'));
+  const visitSent = useRef(false);
+  useEffect(() => {
+    // Counts that an invite link was opened; best effort, never shown as an error.
+    if (!referralCode || visitSent.current) return;
+    visitSent.current = true;
+    api.recordReferralVisit(referralCode).catch(() => undefined);
+  }, [referralCode]);
+
   const consents = buildConsentPayload(documents, accepted);
+  const formReady = signupReady({ fullName, email, password, mobileNumber });
   const fieldErrors = error?.fields ?? {};
 
   async function submit(event: FormEvent) {
@@ -77,6 +90,7 @@ export function SignupPage({ onRegistered }: SignupPageProps) {
         profileCreatedBy,
         language,
         consents,
+        ...(referralCode ? { referralCode } : {}),
       });
       onRegistered({ countryCode, mobileNumber, email: email.trim(), response });
       navigate('/otp');
@@ -233,7 +247,7 @@ export function SignupPage({ onRegistered }: SignupPageProps) {
           <button
             type="submit"
             data-testid="signup-submit"
-            disabled={!consents || submitting}
+            disabled={!consents || !formReady || submitting}
             className="w-full rounded-xl bg-brand-primary px-5 py-3 text-sm font-semibold text-white shadow-button transition-all hover:bg-brand-primary-hover disabled:pointer-events-none disabled:opacity-50"
           >
             {submitting ? 'Creating account...' : 'Create account'}

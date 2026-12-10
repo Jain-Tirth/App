@@ -24,6 +24,12 @@ export class InMemoryProfileSubmissionRepository
     return this.members.get(userId)?.profileReviewStatus ?? null;
   }
 
+  async read(userId: string): Promise<SubmissionState | null> {
+    const member = this.members.get(userId);
+
+    return member ? { ...member, facts: { ...member.facts } } : null;
+  }
+
   async mutate(
     userId: string,
     decide: (state: SubmissionState) => SubmissionDecision,

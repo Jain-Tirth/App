@@ -1,0 +1,10 @@
+{
+  "name": "@dhobi/platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Interfaces for everything that differs between the web app and the mobile app. No implementations here: the PWA and the Expo app each supply their own.",
+  "type": "module",
+  "exports": {
+    "./*": "./src/*.ts"
+  }
+}

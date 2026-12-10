@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Logo } from '../components/Logo';
 
 export function LandingPage() {
@@ -29,6 +29,9 @@ export function LandingPage() {
             <a href="#how-it-works" className="transition-colors hover:text-brand-primary">
               How It Works
             </a>
+            <Link to="/stories" className="transition-colors hover:text-brand-primary" data-testid="landing-stories">
+              Success Stories
+            </Link>
           </nav>
 
           {/* Action Buttons */}

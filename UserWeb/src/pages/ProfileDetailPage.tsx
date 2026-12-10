@@ -7,6 +7,8 @@ import { ErrorNotice } from '../components/ErrorNotice';
 import { PhotoPlaceholder, VerifiedBadge } from '../components/DiscoveryCards';
 import { SendInterestButton } from '../components/SendInterestButton';
 import { ShortlistButton } from '../components/ShortlistButton';
+import { GunaMilanPanel } from '../components/GunaMilanPanel';
+import { HoroscopePanel } from '../components/HoroscopePanel';
 import { Button } from '../components/ui/button';
 import { describeCode, describeError, type FriendlyError } from '../errors/messages';
 import {
@@ -208,6 +210,9 @@ export function ProfileDetailPage({ token, onLogout }: ProfileDetailPageProps) {
                 <Fact label="Subcommunity" value={displayValue(detail.subcommunity)} />
               </dl>
             </section>
+
+            <HoroscopePanel token={token} profileRef={profileRef} />
+            <GunaMilanPanel token={token} profileRef={profileRef} />
 
             <section
               aria-labelledby="detail-location"

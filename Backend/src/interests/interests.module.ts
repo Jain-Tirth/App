@@ -1,3 +1,4 @@
+import { NotificationsModule } from '../notifications/notifications.module';
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { env } from '../config/env';
@@ -13,7 +14,7 @@ import {
 import { PostgresInterestsRepository } from './postgres-interests.repository';
 
 @Module({
-  imports: [ProfilesModule, JwtModule.register({})],
+  imports: [ProfilesModule, JwtModule.register({}), NotificationsModule],
   controllers: [InterestsController, InterestsAdminController],
   providers: [
     InterestsService,

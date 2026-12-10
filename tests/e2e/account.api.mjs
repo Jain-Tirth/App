@@ -459,7 +459,7 @@ export async function run({ baseUrl, database }) {
     await PUT(`/shortlists/${ql.id}/profiles/${P.profileRef}`, qTok, undefined);
     await GET('/shortlists', pLogin.token);
     await db(`insert into "KycVerifications"("userId",status,"providerSessionId","documentType","idNumberEncrypted","idNumberLast4") values($1,'needsReview',$2,'aadhaar','enc','1234')`, [P.userId, `pp-${TAG}`]);
-    await db(`insert into "Notifications"("userId",type,title,body) values($1,(enum_range(null::"NotificationType"))[1],'t','b')`, [P.userId]);
+    await db(`insert into "Notifications"("userId",code,"idempotencyKey",type,title,body) values($1,'interest.received','purge-seed',(enum_range(null::"NotificationType"))[1],'t','b')`, [P.userId]);
     await db(`insert into "ProfileViews"("viewerId","viewedId") values($1,$2),($2,$1)`, [Q.userId, P.userId]);
     await db(`insert into "StepUpFailures"("userId") values($1)`, [P.userId]);
     await POST('/account/export-request', pLogin.token, { password: PW });
@@ -475,7 +475,7 @@ export async function run({ baseUrl, database }) {
   const runPurge = () => {
     let r;
     for (let i = 1; i <= 3; i++) {
-      r = spawnSync('npm', ['--prefix', BACKEND_DIR, 'run', 'account:purge'], { env: { ...process.env, DATABASE_URL: TEST_DB }, encoding: 'utf8', shell: true });
+      r = spawnSync('npm', ['run', 'account:purge'], { cwd: BACKEND_DIR, env: { ...process.env, DATABASE_URL: TEST_DB }, encoding: 'utf8', shell: true });
       if (r.status === 0 || !/connection timeout|initial ping failed/i.test(r.stdout + r.stderr)) { r.attempts = i; return r; }
     }
     r.attempts = 3;
@@ -485,10 +485,15 @@ export async function run({ baseUrl, database }) {
     // member D (left due by the 410 check above) must not count in this run; clear it, it is test data
     await db(`update "Users" set "deletionRequestedAt"=null, "deletionScheduledPurgeAt"=null where id=$1`, [D.userId]);
     await db(`update "Users" set "deletionRequestedAt"=now()-interval '29 days', "deletionScheduledPurgeAt"=now()+interval '1 day' where id=$1`, [P.userId]);
+    // The purge job is global: it also removes any other member already due on this shared test database.
+    // So the expected count is exactly the others that are due now; this run's member (due tomorrow) must not be one of them.
+    const dueOthers = (await row(`select count(*)::int n from "Users" where "deletionScheduledPurgeAt" <= now() and id <> $1`, [P.userId])).n;
     const r = runPurge();
     const post = await referencing(P.userId, P.profileId);
-    return [r.status === 0 && /Account purge finished: 0 purged, 0 failed/.test(r.stdout) && JSON.stringify(post) === JSON.stringify(pre),
-      `exit ${r.status}; stdout=${r.stdout.trim().split('\n').pop()}; rows unchanged=${JSON.stringify(post) === JSON.stringify(pre)}`];
+    const stillThere = (await row(`select count(*)::int n from "Users" where id=$1`, [P.userId])).n;
+    const expected = new RegExp(`Account purge finished: ${dueOthers} purged, 0 failed`);
+    return [r.status === 0 && expected.test(r.stdout) && stillThere === 1 && JSON.stringify(post) === JSON.stringify(pre),
+      `exit ${r.status}; stdout=${r.stdout.trim().split('\n').pop()}; other members already due=${dueOthers}; this run's member kept=${stillThere === 1}; rows unchanged=${JSON.stringify(post) === JSON.stringify(pre)}`];
   });
   await check('AC6-purge-at-boundary-removes-member-rows', async () => {
     // the stored time is moved to 1 second in the past (CLI uses the real clock); the service spec covers the inclusive boundary
@@ -507,7 +512,9 @@ export async function run({ baseUrl, database }) {
     const a = (await db(`select "targetId","relatedId",notes,"ipAddress","userAgent",action,"reasonCode","adminId" from "AdminAuditLog" where "adminId"=$1 order by "createdAt"`, [adminId])).rows;
     const mine = a.find((x) => x.action === 'APPROVE_PROFILE' && x.reasonCode === 'ok');
     const unrelated = a.find((x) => x.reasonCode === null);
-    const anyLeft = (await row(`select count(*)::int n from "ConsentRecords" where "userName" ilike '%Papa%'`)).n;
+    // Rows of this run's member (now ownerless) must not keep the name. Live 'Papa Purged' members left by
+    // earlier interrupted runs on the shared test database still own their rows and are not this purge's concern.
+    const anyLeft = (await row(`select count(*)::int n from "ConsentRecords" where "userName" ilike '%Papa%' and ("userId" is null or "userId" = $1)`, [P.userId])).n;
     return [cNullCount >= consentsBefore && anyLeft === 0 && c.every((x) => x.ip === '' && x.userAgent === '' && x.textSnapshot) && a.length === 2 && mine && mine.targetId === null && mine.relatedId === null && mine.notes === null && mine.ipAddress === null && mine.userAgent === null && unrelated?.notes === 'unrelated' && unrelated.targetId === Q.userId,
       `ConsentRecords with userId NULL=${cNullCount} (member had ${consentsBefore}); rows still naming 'Papa'=${anyLeft}; sample=${JSON.stringify(c[0] && { userName: c[0].userName, ip: c[0].ip, userAgent: c[0].userAgent, code: c[0].code, textSnapshot: !!c[0].textSnapshot })}; AdminAuditLog rows for admin=${a.length}; P's row=${JSON.stringify(mine)}; Q's row untouched targetId==Q=${unrelated?.targetId === Q.userId} notes=${unrelated?.notes}`];
   });

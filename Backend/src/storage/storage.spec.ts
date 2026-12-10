@@ -9,7 +9,8 @@ describe('presignS3Url', () => {
       method: 'GET',
       host: 'examplebucket.s3.amazonaws.com',
       path: '/test.txt',
-      region: 'ap-south-1',
+      // The AWS reference example is signed for us-east-1; its expected signature only holds for that region.
+      region: 'us-east-1',
       accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
       secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
       expiresInSeconds: 86400,

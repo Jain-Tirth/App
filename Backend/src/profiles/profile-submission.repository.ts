@@ -47,6 +47,8 @@ export type SubmissionOutcome =
  * When `decide` throws, nothing is written.
  */
 export interface ProfileSubmissionRepository {
+  /** The same state `mutate` sees, read without a lock; null for an unknown member. */
+  read(userId: string): Promise<SubmissionState | null>;
   mutate(
     userId: string,
     decide: (state: SubmissionState) => SubmissionDecision,

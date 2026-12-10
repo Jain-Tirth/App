@@ -1,5 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service';
+import { notificationEvents } from '../notifications/notification-events';
+import {
+  NotificationsService,
+  type NotificationEmitter,
+} from '../notifications/notifications.service';
 import type {
   ProfileAccountStatus,
   ProfileReviewStatus,
@@ -29,7 +34,10 @@ interface MemberRow {
 export class PostgresProfileSubmissionRepository
   implements ProfileSubmissionRepository, ProfileStatusReader
 {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(
+    private readonly db: DatabaseService,
+    @Inject(NotificationsService) private readonly notifications: NotificationEmitter,
+  ) {}
 
   async findReviewStatus(userId: string): Promise<ProfileReviewStatus | null> {
     const result = await this.db.query<{ profileReviewStatus: ProfileReviewStatus }>(
@@ -40,12 +48,83 @@ export class PostgresProfileSubmissionRepository
     return result.rows[0]?.profileReviewStatus ?? null;
   }
 
+  async read(userId: string): Promise<SubmissionState | null> {
+    const loaded = await this.loadState((sql, params) => this.db.query(sql, params), userId, false);
+
+    return loaded?.state ?? null;
+  }
+
   async mutate(
     userId: string,
     decide: (state: SubmissionState) => SubmissionDecision,
   ): Promise<SubmissionOutcome> {
     return this.db.transaction(async (client): Promise<SubmissionOutcome> => {
-      const member = await client.query(
+      const loaded = await this.loadState(
+        (sql, params) => client.query(sql, params),
+        userId,
+        true,
+      );
+
+      if (!loaded) {
+        return { kind: 'notFound' };
+      }
+
+      const { state } = loaded;
+      const { submittedAt } = state;
+      const decision = decide(state);
+
+      if (decision.kind === 'unchanged') {
+        return {
+          kind: 'done',
+          result: { profileReviewStatus: state.profileReviewStatus, submittedAt },
+        };
+      }
+
+      const { change } = decision;
+
+      await client.query(
+        'CALL sp_set_profile_review_status($1, $2, $3, $4, $5)',
+        [
+          userId,
+          change.profileReviewStatus,
+          change.accountStatus,
+          change.submittedAt,
+          change.kycStatus,
+        ],
+      );
+
+      if (change.profileReviewStatus === 'submitted') {
+        await this.notifications.emit(
+          notificationEvents.profileSubmitted(userId, change.submittedAt),
+          client,
+        );
+      }
+
+      return {
+        kind: 'done',
+        result: {
+          profileReviewStatus: change.profileReviewStatus,
+          submittedAt:
+            change.profileReviewStatus === 'submitted'
+              ? change.submittedAt
+              : change.profileReviewStatus === 'draft'
+                ? null
+                : submittedAt,
+        },
+      };
+    });
+  }
+
+  /**
+   * Reads the member row and KYC facts. With `lock` the member and KYC rows are
+   * locked FOR UPDATE (only valid inside a transaction).
+   */
+  private async loadState(
+    run: (sql: string, params: unknown[]) => Promise<{ rows: any[] }>,
+    userId: string,
+    lock: boolean,
+  ): Promise<{ state: SubmissionState } | null> {
+      const member = await run(
         `SELECT u."accountStatus", u."profileReviewStatus", u."profileSubmittedAt",
                 u."gender", to_char(pp."dateOfBirth", 'YYYY-MM-DD') AS "dateOfBirth",
                 (pp."profileId" IS NOT NULL) AS "step1",
@@ -61,22 +140,22 @@ export class PostgresProfileSubmissionRepository
          LEFT JOIN "ProfileProfessional" pw ON pw."profileId" = p."id"
          LEFT JOIN "ProfileFamilyBio" pf ON pf."profileId" = p."id"
          WHERE u."id" = $1 AND u."role" = 'user'
-         FOR UPDATE OF u`,
+         ${lock ? 'FOR UPDATE OF u' : ''}`,
         [userId],
       );
       const row: MemberRow | undefined = member.rows[0];
 
       if (!row) {
-        return { kind: 'notFound' };
+        return null;
       }
 
-      const kyc = await client.query(
+      const kyc = await run(
         `SELECT "id", "status" FROM "KycVerifications"
-         WHERE "userId" = $1 FOR UPDATE`,
+         WHERE "userId" = $1 ${lock ? 'FOR UPDATE' : ''}`,
         [userId],
       );
       const purposes = kyc.rows[0]
-        ? await client.query(
+        ? await run(
             `SELECT DISTINCT "purpose" FROM "KycMedia"
              WHERE "verificationId" = $1 AND "attachedAt" IS NOT NULL`,
             [kyc.rows[0].id],
@@ -87,7 +166,7 @@ export class PostgresProfileSubmissionRepository
         ? new Date(row.profileSubmittedAt)
         : null;
 
-      const decision = decide({
+      const state: SubmissionState = {
         accountStatus: row.accountStatus,
         profileReviewStatus: row.profileReviewStatus,
         submittedAt,
@@ -105,40 +184,8 @@ export class PostgresProfileSubmissionRepository
           hasPhoto: attached.includes('kycPhoto'),
           hasIdDocument: attached.includes('kycId'),
         },
-      });
-
-      if (decision.kind === 'unchanged') {
-        return {
-          kind: 'done',
-          result: { profileReviewStatus: row.profileReviewStatus, submittedAt },
-        };
-      }
-
-      const { change } = decision;
-
-      await client.query(
-        'CALL sp_set_profile_review_status($1, $2, $3, $4, $5)',
-        [
-          userId,
-          change.profileReviewStatus,
-          change.accountStatus,
-          change.submittedAt,
-          change.kycStatus,
-        ],
-      );
-
-      return {
-        kind: 'done',
-        result: {
-          profileReviewStatus: change.profileReviewStatus,
-          submittedAt:
-            change.profileReviewStatus === 'submitted'
-              ? change.submittedAt
-              : change.profileReviewStatus === 'draft'
-                ? null
-                : submittedAt,
-        },
       };
-    });
+
+      return { state };
   }
 }

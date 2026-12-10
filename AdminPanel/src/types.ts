@@ -1,3 +1,12 @@
+/** SEC-17: a sign-in from a new device needs the code emailed to the admin. */
+export interface AdminStepUpChallenge {
+  stepUpRequired: true;
+  reason: 'newDevice' | 'newCountry';
+  challengeId: string;
+  sentTo: string;
+  expiresInMinutes: number;
+}
+
 export interface AdminLoginResponse {
   message: string;
   accessToken: string;

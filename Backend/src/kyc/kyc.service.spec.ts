@@ -372,6 +372,24 @@ describe('KycService', () => {
       expect(JSON.stringify(view)).not.toContain('123456789012');
       expect(JSON.stringify(view)).not.toContain('kyc/');
     });
+
+    it('accepts an ID upload with only the document type and stores no number', async () => {
+      const h = harness();
+      await h.service.createVerification('u1', 'en');
+
+      await h.service.requestUpload('u1', {
+        purpose: 'kycId',
+        contentType: 'image/jpeg',
+        sizeBytes: jpeg.length,
+        fileName: 'id.jpg',
+        documentType: 'aadhaar',
+      });
+
+      const stored = h.repo.cases[0];
+      expect(stored.documentType).toBe('aadhaar');
+      expect(stored.idNumberEncrypted).toBeNull();
+      expect(stored.idNumberLast4).toBeNull();
+    });
   });
 
   describe('media access (AC5, AC6)', () => {

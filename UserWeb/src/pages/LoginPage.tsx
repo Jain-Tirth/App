@@ -5,6 +5,7 @@ import type { LoginResponse } from '../types';
 import { Card } from '../components/Card';
 import { ErrorNotice } from '../components/ErrorNotice';
 import { Logo } from '../components/Logo';
+import { MobileCodeLogin } from '../components/MobileCodeLogin';
 import { describeError, type FriendlyError } from '../errors/messages';
 
 interface LoginPageProps {
@@ -129,6 +130,15 @@ export function LoginPage({ onLoggedIn, notice = null }: LoginPageProps) {
             </button>
           </p>
         </form>
+
+        <div className="mt-4">
+          <MobileCodeLogin
+            onLoggedIn={(data) => {
+              onLoggedIn(data);
+              navigate('/app');
+            }}
+          />
+        </div>
       </Card>
     </div>
   );

@@ -87,6 +87,8 @@ describe('error message table', () => {
         'SUBMISSION_INCOMPLETE',
         'PROFILE_LOCKED_IN_REVIEW',
         'USER_EXISTS',
+        'MAINTENANCE',
+        'UPGRADE_REQUIRED',
         'BAD_REQUEST',
         'UNAUTHORIZED',
         'FORBIDDEN',

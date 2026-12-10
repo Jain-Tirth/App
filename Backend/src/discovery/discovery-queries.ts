@@ -1,3 +1,4 @@
+import { advancedConditions } from './advanced-filters';
 import type {
   AgeMinimums,
   SearchCriteria,
@@ -25,12 +26,15 @@ const FILTER_COLUMNS: Record<SearchFilterName, string> = {
 };
 
 /** The tables the hard filters read. */
-const VISIBLE_FROM = `"Users" u
+export const VISIBLE_FROM = `"Users" u
   JOIN "Profiles" p ON p."userId" = u."id"
   JOIN "ProfilePersonal" pp ON pp."profileId" = p."id"`;
 
 /** A member who asked to delete their account is hidden everywhere (story 9). */
 export const NOT_PENDING_DELETION = `u."deletionRequestedAt" IS NULL`;
+
+/** SEC-35: a member hidden after repeated reports is not shown to other members until a moderator decides. */
+export const NOT_HIDDEN_FOR_REPORTS = `u."hiddenForReportsAt" IS NULL`;
 
 /**
  * The hard filters. They decide who may be seen at all and run in the
@@ -42,11 +46,17 @@ export const VISIBLE_WHERE =`u."role" = 'user'
   AND u."profileReviewStatus" = 'approved'
   AND u."accountStatus" = 'active'
   AND ${NOT_PENDING_DELETION}
+  AND ${NOT_HIDDEN_FOR_REPORTS}
   AND u."id" <> $1
   AND u."gender" <> (SELECT c."gender" FROM "Users" c WHERE c."id" = $1)
   AND NOT EXISTS (
     SELECT 1 FROM "HiddenProfiles" h
     WHERE h."userId" = $1 AND h."hiddenId" = u."id"
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM "MemberBlocks" b
+    WHERE b."removedAt" IS NULL
+      AND ((b."blockerId" = $1 AND b."blockedId" = u."id") OR (b."blockerId" = u."id" AND b."blockedId" = $1))
   )
   AND pp."dateOfBirth" <= (${TODAY_UTC} - (
     CASE u."gender" WHEN 'male' THEN $2::int ELSE $3::int END
@@ -78,7 +88,7 @@ export const CARD_COLUMNS = `p."profileRef" AS "profileRef",
 
 const POSITION_COLUMN = `to_char(p."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS "createdAt"`;
 
-function minimumValues(callerId: string, ageMinimums: AgeMinimums): unknown[] {
+export function minimumValues(callerId: string, ageMinimums: AgeMinimums): unknown[] {
   return [callerId, ageMinimums.male, ageMinimums.female];
 }
 
@@ -94,6 +104,20 @@ export function buildSearchQuery(criteria: SearchCriteria): BuiltQuery {
     conditions.push(
       `lower(${FILTER_COLUMNS[name]}::text) = lower($${values.length})`,
     );
+  }
+
+  if (criteria.advanced) {
+    conditions.push(
+      ...advancedConditions(criteria.advanced, (value) => {
+        values.push(value);
+        return `$${values.length}`;
+      }),
+    );
+  }
+
+  if (criteria.createdAfter) {
+    values.push(criteria.createdAfter.toISOString());
+    conditions.push(`p."createdAt" > $${values.length}::timestamptz`);
   }
 
   if (criteria.after) {
@@ -151,10 +175,19 @@ WHERE ${VISIBLE_WHERE}
  * Fixes today's set for the caller. It inserts only when the caller has no set
  * for the UTC day yet, so a second call returns the same profiles.
  */
+/** How today's set is chosen; "random" is the control. The ranking experiment (phase 3 story 9) picks one per member. */
+export type RecommendationOrder = 'random' | 'newest' | 'complete';
+const RECOMMENDATION_ORDER: Record<RecommendationOrder, string> = {
+  random: 'random()',
+  newest: 'p."createdAt" DESC, random()',
+  complete: 'p."profileCompletePct" DESC, random()',
+};
+
 export function buildRecommendationInsert(
   callerId: string,
   ageMinimums: AgeMinimums,
   count: number,
+  order: RecommendationOrder = 'random',
 ): BuiltQuery {
   return {
     text: `INSERT INTO "DailyRecommendations" ("userId", "recommendedId", "date")
@@ -165,7 +198,7 @@ WHERE ${VISIBLE_WHERE}
     SELECT 1 FROM "DailyRecommendations" d
     WHERE d."userId" = $1 AND d."date" = ${TODAY_UTC}
   )
-ORDER BY random()
+ORDER BY ${RECOMMENDATION_ORDER[order] ?? RECOMMENDATION_ORDER.random}
 LIMIT $4
 ON CONFLICT DO NOTHING`,
     values: [...minimumValues(callerId, ageMinimums), count],

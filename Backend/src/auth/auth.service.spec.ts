@@ -1,4 +1,8 @@
-import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import type { JwtService } from '@nestjs/jwt';
 import type { ConsentsService } from '../consents/consents.service';
@@ -45,6 +49,8 @@ class FakeDatabaseService {
     query: async () => ({ rows: [] }),
   };
   private staged: RegisteredUser[] = [];
+  /** Outside a transaction: the OTP send-limit count and log (no limit reached in these tests). */
+  readonly query = jest.fn(async () => ({ rows: [{ n: 0 }] }));
 
   async callFunction<T>(
     funcName: string,
@@ -140,7 +146,11 @@ const REFRESH_TOKEN = 'refresh-token-value';
  * The member row is read once. A second read of "Users" answers 7, a value no
  * test expects in a token, so any extra read shows up as a wrong claim.
  */
-function sessionHarness(row: { sessionVersion: number } | null, tokenSv?: number) {
+function sessionHarness(
+  row: { sessionVersion: number } | null,
+  tokenSv?: number,
+  otp: Partial<OtpService> = {},
+) {
   const signed: Array<{ sv?: number }> = [];
   const db = {
     query: jest.fn(async () => ({ rows: row ? [{ sessionVersion: 7 }] : [] })),
@@ -182,7 +192,7 @@ function sessionHarness(row: { sessionVersion: number } | null, tokenSv?: number
   const service = new AuthService(
     db as unknown as DatabaseService,
     jwt as unknown as JwtService,
-    {} as OtpService,
+    otp as OtpService,
     {} as ConsentsService,
   );
 
@@ -213,12 +223,16 @@ describe('AuthService session version', () => {
 
     await service.login({ email: 'asha@example.com', password: 'whatever' });
 
-    expect(db.query).not.toHaveBeenCalled();
+    // Sign-in may count failed attempts (LoginFailures), but must not look the session version up again.
+    const usersLookups = (db.query.mock.calls as unknown as unknown[][]).filter(([sql]) => /"Users"|sessionVersion/.test(String(sql)));
+    expect(usersLookups).toHaveLength(0);
     expect(signed.every((payload) => payload.sv === 2)).toBe(true);
   });
 
   it('answers 401 when the member row is missing while issuing tokens', async () => {
-    const { service, db } = sessionHarness(null);
+    const { service, db } = sessionHarness(null, undefined, {
+      verifyOtpToken: jest.fn(() => USER_ID),
+    });
 
     db.callFunction.mockResolvedValueOnce([
       { id: USER_ID, email: 'asha@example.com', role: 'user' },
@@ -226,15 +240,39 @@ describe('AuthService session version', () => {
     db.callFunctionSingle.mockResolvedValueOnce({
       id: USER_ID,
       email: 'asha@example.com',
-    });
+    } as never);
 
     await expect(
       service.verifyOtp({
         countryCode: '+91',
         mobileNumber: '9876543210',
         otpCode: '1234',
-      } as never),
+        otpToken: 'otp-token',
+      }),
     ).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+});
+
+describe('AuthService OTP verification', () => {
+  it('always checks the code against the token and verifies nothing when it fails', async () => {
+    const verifyOtpToken = jest.fn(() => {
+      throw new BadRequestException('Invalid OTP.');
+    });
+    const { service, db } = sessionHarness({ sessionVersion: 0 }, undefined, {
+      verifyOtpToken,
+    });
+
+    await expect(
+      service.verifyOtp({
+        countryCode: '+91',
+        mobileNumber: '9876543210',
+        otpCode: '0000',
+        otpToken: 'otp-token',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(verifyOtpToken).toHaveBeenCalledWith('otp-token', '+919876543210', '0000');
+    expect(db.callFunction).not.toHaveBeenCalledWith('fn_verify_user_mobile', expect.anything());
   });
 });
 
@@ -247,7 +285,7 @@ const context: ClientRequestContext = {
 describe('AuthService registration', () => {
   let db: FakeDatabaseService;
   let consents: FakeConsentsService;
-  let otp: { issueOtp: jest.Mock };
+  let otp: { issueOtp: jest.Mock; deliver: jest.Mock };
   let service: AuthService;
 
   beforeEach(() => {
@@ -259,6 +297,7 @@ describe('AuthService registration', () => {
         otpToken: 'otp-token',
         expiresAt: new Date('2026-11-10T10:05:00.000Z'),
       })),
+      deliver: jest.fn(async () => undefined),
     };
 
     service = new AuthService(
@@ -285,6 +324,21 @@ describe('AuthService registration', () => {
     expect(result.userId).toBe(db.committed[0].id);
   });
 
+  it('emails the code to the new member and names the masked address', async () => {
+    const result = await service.register(registerDto(), context);
+
+    expect(otp.deliver).toHaveBeenCalledWith('asha@example.com', '1234');
+    expect(result.otpSentTo).toBe('a***@example.com');
+  });
+
+  it('fails the registration call when the code cannot be emailed', async () => {
+    otp.deliver.mockRejectedValueOnce(new Error('OTP_DELIVERY_FAILED'));
+
+    await expect(service.register(registerDto(), context)).rejects.toThrow(
+      'OTP_DELIVERY_FAILED',
+    );
+  });
+
   it('rolls the account back when the consent insert fails', async () => {
     consents.failOnRecord = new Error('consent insert failed');
 
@@ -297,6 +351,7 @@ describe('AuthService registration', () => {
     expect(db.committed).toHaveLength(0);
     expect(consents.recorded).toHaveLength(0);
     expect(otp.issueOtp).not.toHaveBeenCalled();
+    expect(otp.deliver).not.toHaveBeenCalled();
   });
 
   it('translates USER_EXISTS into a conflict after rolling back', async () => {

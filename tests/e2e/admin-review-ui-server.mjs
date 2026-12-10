@@ -40,6 +40,12 @@ const child = spawn(process.execPath, ['dist/main.js'], {
     NODE_ENV: 'development',
     STORAGE_PROVIDER: 'fake',
     KYC_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'),
+    // The suites model a deployment behind one proxy, so they vary the client address with X-Forwarded-For.
+    TRUST_PROXY_HOPS: '1',
+    // Suites open many ID documents as one admin; the SEC-17 limit itself is tested in security.api.mjs.
+    ADMIN_ID_VIEWS_PER_HOUR: '1000',
+    // App Store / Google Play purchases arrive through RevenueCat; the suite signs its events with this shared secret.
+    REVENUECAT_WEBHOOK_SECRET: 'test-revenuecat-secret',
   },
   stdio: ['ignore', 'inherit', 'inherit'],
 });

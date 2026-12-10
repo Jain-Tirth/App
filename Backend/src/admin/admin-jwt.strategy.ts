@@ -24,12 +24,13 @@ export class AdminJwtStrategy extends PassportStrategy(Strategy, 'admin-jwt') {
 
   async validate(payload: AdminTokenPayload): Promise<AdminTokenPayload> {
     const result = await this.db.query(
-      `SELECT "sessionVersion" FROM "Users" WHERE "id" = $1`,
+      `SELECT "sessionVersion", "role" FROM "Users" WHERE "id" = $1`,
       [payload.sub],
     );
     const admin = result.rows[0];
 
-    if (!admin || admin.sessionVersion !== (payload.sv ?? 0)) {
+    // The role is read from the database, not trusted from the token: a demoted admin loses access at once.
+    if (!admin || admin.role !== 'admin' || admin.sessionVersion !== (payload.sv ?? 0)) {
       throw new UnauthorizedException('Your session has ended. Log in again.');
     }
 

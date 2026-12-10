@@ -21,6 +21,7 @@ export function OtpPage({ otpContext, onVerified }: OtpPageProps) {
   // Outside production the API echoes the code; it is shown to ease testing.
   const [hint, setHint] = useState(otpContext?.response.otpCode ?? '');
   const [token, setToken] = useState(otpContext?.response.otpToken ?? '');
+  const [sentTo, setSentTo] = useState(otpContext?.response.otpSentTo ?? otpContext?.email ?? '');
   const [loading, setLoading] = useState(false);
 
   if (!otpContext) {
@@ -39,7 +40,7 @@ export function OtpPage({ otpContext, onVerified }: OtpPageProps) {
         ctx.countryCode,
         ctx.mobileNumber,
         otpCode,
-        token || undefined,
+        token,
       );
       onVerified(response);
       navigate('/register');
@@ -55,9 +56,8 @@ export function OtpPage({ otpContext, onVerified }: OtpPageProps) {
     try {
       const response = await api.resendOtp(ctx.countryCode, ctx.mobileNumber);
       setHint(response.otpCode ?? '');
-      if (response.otpToken) {
-        setToken(response.otpToken);
-      }
+      setToken(response.otpToken);
+      if (response.otpSentTo) setSentTo(response.otpSentTo);
       setNotice('We have sent you a new code.');
     } catch (err) {
       setError(describeError(err, 'otpSend'));
@@ -71,12 +71,14 @@ export function OtpPage({ otpContext, onVerified }: OtpPageProps) {
           <Logo variant="navbar" showTagline={false} />
         </button>
 
-        <h1 className="text-3xl font-serif font-bold text-brand-charcoal">Verify Mobile Number</h1>
+        <h1 className="text-3xl font-serif font-bold text-brand-charcoal">Verify your account</h1>
         <p className="mt-2 text-sm text-brand-muted">
-          Please enter the 4-digit verification code sent to{' '}
-          <span className="font-semibold text-brand-charcoal">
-            {ctx.countryCode} {ctx.mobileNumber}
+          We emailed a 4-digit verification code to{' '}
+          <span data-testid="otp-sent-to" className="font-semibold text-brand-charcoal">
+            {sentTo}
           </span>
+          . It is for the account with mobile number {ctx.countryCode} {ctx.mobileNumber}. Check your
+          spam folder if you do not see it.
         </p>
 
         {hint ? (

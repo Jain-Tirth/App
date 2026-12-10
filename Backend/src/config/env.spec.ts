@@ -175,6 +175,53 @@ describe('env', () => {
     });
   });
 
+  describe('smtp mail provider', () => {
+    const base = {
+      DATABASE_URL: 'postgres://example/db',
+      JWT_SECRET: 'jwt-secret',
+      JWT_REFRESH_SECRET: 'jwt-refresh-secret',
+      ADMIN_JWT_SECRET: 'admin-jwt-secret',
+      KYC_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+      STORAGE_PROVIDER: 'fake',
+      MAIL_PROVIDER: 'smtp',
+      SMTP_HOST: 'smtp.gmail.com',
+      SMTP_PORT: '465',
+      SMTP_USER: 'dhobi2230@gmail.com',
+      SMTP_PASSWORD: 'app-password',
+      MAIL_FROM: 'Dhobi Matrimony <dhobi2230@gmail.com>',
+      APP_PUBLIC_URL: 'http://localhost:5174',
+    };
+    let saved: Record<string, string | undefined>;
+
+    beforeEach(() => {
+      saved = Object.fromEntries(Object.keys(base).map((name) => [name, process.env[name]]));
+      Object.assign(process.env, base);
+    });
+
+    afterEach(() => {
+      for (const name of Object.keys(base)) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
+    });
+
+    it('exposes the SMTP settings', () => {
+      const { env } = loadEnvModule('development');
+
+      expect(env.mail.provider).toBe('smtp');
+      expect(env.mail.smtp).toEqual({ host: 'smtp.gmail.com', port: 465, user: 'dhobi2230@gmail.com', password: 'app-password' });
+      expect(env.mail.from).toBe('Dhobi Matrimony <dhobi2230@gmail.com>');
+    });
+
+    it.each(['SMTP_USER', 'SMTP_PASSWORD', 'MAIL_FROM'])('refuses to boot when %s is empty', (name) => {
+      // Empty, not deleted: dotenv would refill a deleted variable from Backend/.env.
+      process.env[name] = '';
+      const { validateEnv } = loadEnvModule('development');
+
+      expect(() => validateEnv()).toThrow(new RegExp(`${name}: is required when MAIL_PROVIDER is smtp`));
+    });
+  });
+
   describe('age minimums', () => {
     const required = {
       DATABASE_URL: 'postgres://example/db',

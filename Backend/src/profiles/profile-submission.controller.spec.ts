@@ -148,6 +148,52 @@ describe('Profile submission and gating (HTTP contract)', () => {
     return body ? req.send(body) : req;
   };
 
+  describe('checklist (incomplete-profile banner)', () => {
+    it('lists the same missing items submit would, without changing anything', async () => {
+      consentValid = false;
+      repo.addMember(
+        USER,
+        member('draft', {
+          completedSteps: ['step-1', 'step-2', 'step-4', 'step-5'],
+          hasPhoto: false,
+          hasIdDocument: false,
+          kycStatus: 'consentGiven',
+        }),
+      );
+
+      const res = await call('get', '/me/checklist');
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        status: 'draft',
+        missing: ['step-3', 'consent', 'kycPhoto', 'kycId'],
+      });
+      expect(repo.members.get(USER)?.profileReviewStatus).toBe('draft');
+    });
+
+    it('answers an empty list for a complete draft', async () => {
+      repo.addMember(USER, member('draft'));
+
+      const res = await call('get', '/me/checklist');
+
+      expect(res.body).toEqual({ status: 'draft', missing: [] });
+    });
+
+    it('answers an empty list once the profile is past editing', async () => {
+      repo.addMember(USER, member('approved', { hasPhoto: false }));
+
+      const res = await call('get', '/me/checklist');
+
+      expect(res.body).toEqual({ status: 'approved', missing: [] });
+    });
+
+    it('requires authentication', async () => {
+      const res = await call('get', '/me/checklist', null);
+
+      expect(res.status).toBe(401);
+    });
+  });
+
   describe('submit (AC1, AC2, AC4)', () => {
     it('moves a complete draft to submitted and stamps submittedAt', async () => {
       repo.addMember(USER, member('draft'));

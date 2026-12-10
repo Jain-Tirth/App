@@ -27,7 +27,11 @@ export class PostgresPurgeRepository implements PurgeRepository {
 
   async findStorageKeys(userId: string): Promise<string[]> {
     const result = await this.db.query(
-      `SELECT "storageKey" FROM "KycMedia" WHERE "userId" = $1`,
+      `SELECT "storageKey" FROM "KycMedia" WHERE "userId" = $1
+       UNION ALL
+       SELECT k FROM "ProfileHoroscope" ho JOIN "Profiles" p ON p."id" = ho."profileId",
+              unnest(ARRAY[ho."janampatriKey", ho."janampatriPendingKey"]) AS k
+        WHERE p."userId" = $1 AND k IS NOT NULL`,
       [userId],
     );
 
@@ -71,6 +75,12 @@ export class PostgresPurgeRepository implements PurgeRepository {
         `UPDATE "AccountAuditLog"
          SET "userId" = NULL, "ip" = '', "userAgent" = ''
          WHERE "userId" = $1`,
+        [userId],
+      );
+      // A success story needs both partners: it comes down when either leaves.
+      await client.query(
+        `UPDATE "SuccessStories" SET status = 'withdrawn', "withdrawnAt" = COALESCE("withdrawnAt", now()), "updatedAt" = now()
+         WHERE ("submittedBy" = $1 OR "partnerId" = $1) AND status IN ('awaitingPartner', 'pendingReview', 'published')`,
         [userId],
       );
       // The purge's own row carries no member link: the member is gone.

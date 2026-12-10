@@ -1,4 +1,4 @@
-import { IsOptional, IsString, Length, Matches } from 'class-validator';
+import { IsNotEmpty, IsString, Length, Matches, IsIn, IsOptional } from 'class-validator';
 
 export class VerifyOtpDto {
   @IsString()
@@ -14,7 +14,13 @@ export class VerifyOtpDto {
   @Matches(/^\d{4}$/)
   otpCode!: string;
 
-  @IsOptional()
+  /** Issued with the code at registration or resend; the code is checked against it. */
   @IsString()
-  otpToken?: string;
+  @IsNotEmpty()
+  otpToken!: string;
+
+  /** 'native' for the phone app: it keeps its own session, separate from the website's. Left out means the website. */
+  @IsOptional()
+  @IsIn(['web', 'native'])
+  clientType?: 'web' | 'native';
 }

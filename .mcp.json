@@ -18,6 +18,17 @@
         "--allowed-origins",
         "http://localhost:5174;http://127.0.0.1:5174;http://localhost:5173;http://127.0.0.1:5173;http://localhost:3101;http://127.0.0.1:3101"
       ]
+    },
+    "aws-mcp": {
+      "command": "cmd",
+      "args": [
+        "/c",
+        "uvx",
+        "mcp-proxy-for-aws@latest",
+        "https://aws-mcp.us-east-1.api.aws/mcp",
+        "--metadata",
+        "AWS_REGION=ap-south-1"
+      ]
     }
   }
 }

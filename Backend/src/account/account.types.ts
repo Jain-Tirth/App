@@ -19,6 +19,15 @@ export const NOTIFICATION_KEYS = [
   'profileViewed',
 ] as const;
 export type NotificationKey = (typeof NOTIFICATION_KEYS)[number];
+
+/** The notification catalogue code whose in-app channel each toggle controls. */
+export const NOTIFICATION_KEY_CODES: Record<NotificationKey, string> = {
+  interestReceived: 'interest.received',
+  interestAccepted: 'interest.accepted',
+  profileApproved: 'profile.approved',
+  newMessage: 'message.new',
+  profileViewed: 'profile.viewed',
+};
 export type NotificationPrefs = Record<NotificationKey, boolean>;
 
 export interface AccountSettings {
@@ -73,6 +82,10 @@ export const ACCOUNT_AUDIT_EVENTS = [
   'logout_all',
   'password_reset_requested',
   'password_reset_completed',
+  'ownership_transfer_started',
+  'ownership_transfer_completed',
+  'contact_recovered_by_support',
+  'contact_change_reverted',
 ] as const;
 export type AccountAuditEvent = (typeof ACCOUNT_AUDIT_EVENTS)[number];
 

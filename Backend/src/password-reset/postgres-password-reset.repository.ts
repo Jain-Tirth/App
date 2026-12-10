@@ -184,6 +184,7 @@ function resetTx(client: DatabaseClient): ResetTx {
         [userId, passwordHash],
       );
       await client.query(`DELETE FROM "UserSessions" WHERE "userId" = $1`, [userId]);
+      await client.query(`DELETE FROM "NativeSessions" WHERE "userId" = $1`, [userId]);
       await client.query(
         `UPDATE "PasswordResetCodes" SET "usedAt" = $2 WHERE "id" = $1`,
         [codeId, now],

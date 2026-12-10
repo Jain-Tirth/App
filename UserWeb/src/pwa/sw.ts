@@ -4,6 +4,7 @@
  * response or a signed media URL can never end up in Cache Storage.
  */
 import { decideCache, SHELL_CACHE_PREFIX } from './cachePolicy';
+import { clickRoute, pushToNotification } from './pushMessage';
 
 declare const __BUILD_ID__: string;
 declare const __PRECACHE_URLS__: string[];
@@ -18,10 +19,26 @@ interface FetchEventLike extends WorkerEvent {
 interface MessageEventLike extends Event {
   data: unknown;
 }
+interface PushEventLike extends WorkerEvent {
+  data: { text(): string } | null;
+}
+interface NotificationEventLike extends WorkerEvent {
+  notification: { data: unknown; close(): void };
+}
+interface WindowClientLike {
+  url: string;
+  focus(): Promise<unknown>;
+  navigate(url: string): Promise<unknown>;
+}
 interface WorkerScope {
   location: Location;
   skipWaiting(): Promise<void>;
-  clients: { claim(): Promise<void> };
+  registration: { showNotification(title: string, options: object): Promise<void> };
+  clients: {
+    claim(): Promise<void>;
+    matchAll(options: { type: 'window'; includeUncontrolled: boolean }): Promise<WindowClientLike[]>;
+    openWindow(url: string): Promise<unknown>;
+  };
   addEventListener(type: string, listener: (event: never) => void): void;
 }
 
@@ -80,4 +97,30 @@ sw.addEventListener('fetch', ((event: FetchEventLike) => {
     event.respondWith(cacheFirst(request));
   }
   // Anything else goes straight to the network, untouched and unstored.
+}) as (event: never) => void);
+
+// Web Push (phase 2 story 3): the payload is { title, body, url, tag }; nothing is cached.
+sw.addEventListener('push', ((event: PushEventLike) => {
+  let raw: string | null = null;
+  try {
+    raw = event.data ? event.data.text() : null;
+  } catch {
+    raw = null;
+  }
+  const shown = pushToNotification(raw);
+  event.waitUntil(sw.registration.showNotification(shown.title, shown.options));
+}) as (event: never) => void);
+
+// A click focuses an open app window and routes it, or opens a new one.
+sw.addEventListener('notificationclick', ((event: NotificationEventLike) => {
+  event.notification.close();
+  const route = clickRoute(event.notification.data);
+  const target = new URL(route, sw.location.origin).href;
+  event.waitUntil(
+    sw.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windows) => {
+      const open = windows.find((client) => new URL(client.url).origin === sw.location.origin);
+      if (open) return open.navigate(target).then(() => open.focus());
+      return sw.clients.openWindow(target);
+    }),
+  );
 }) as (event: never) => void);

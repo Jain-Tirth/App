@@ -11,7 +11,6 @@ import {
   ACCEPT_BY_PURPOSE,
   DOCUMENT_TYPES,
   fileProblemMessage,
-  isValidIdNumber,
 } from '../lib/kycFiles';
 import { sha256HexOfBlob } from '../lib/sha256';
 import {
@@ -77,7 +76,6 @@ export function KycPage({ token, reviewStatus, onProfileUpdate, onLogout }: KycP
     kycId: EMPTY_SLOT,
   });
   const [documentType, setDocumentType] = useState<KycDocumentType | ''>('');
-  const [idNumber, setIdNumber] = useState('');
   const [idFieldErrors, setIdFieldErrors] = useState<Record<string, string>>({});
   const [restarting, setRestarting] = useState(false);
   const [restartError, setRestartError] = useState<FriendlyError | null>(null);
@@ -158,13 +156,10 @@ export function KycPage({ token, reviewStatus, onProfileUpdate, onLogout }: KycP
     if (!slot.file) return;
     setError(null);
 
-    let nextFieldErrors: Record<string, string> = {};
+    const nextFieldErrors: Record<string, string> = {};
     if (purpose === 'kycId') {
       if (!documentType) {
         nextFieldErrors.documentType = describeCode('VALIDATION_ERROR', { fields: { documentType: 1 } }).fields.documentType;
-      }
-      if (!isValidIdNumber(idNumber)) {
-        nextFieldErrors.idNumber = describeCode('VALIDATION_ERROR', { fields: { idNumber: 1 } }).fields.idNumber;
       }
       setIdFieldErrors(nextFieldErrors);
       if (Object.keys(nextFieldErrors).length > 0) return;
@@ -184,7 +179,6 @@ export function KycPage({ token, reviewStatus, onProfileUpdate, onLogout }: KycP
           purpose,
           file: slot.file,
           documentType: documentType === '' ? undefined : documentType,
-          idNumber,
         },
         (stage) => patchSlot(purpose, { stage, progress: STAGE_PROGRESS[stage] }),
       );
@@ -214,7 +208,6 @@ export function KycPage({ token, reviewStatus, onProfileUpdate, onLogout }: KycP
       setVerification(restarted);
       setSlots({ kycPhoto: EMPTY_SLOT, kycId: EMPTY_SLOT });
       setDocumentType('');
-      setIdNumber('');
     } catch (err) {
       if (hasErrorCode(err, 'CONSENT_REQUIRED')) setNeedsConsent(true);
       setRestartError(describeError(err, 'kycRestart'));
@@ -245,6 +238,10 @@ export function KycPage({ token, reviewStatus, onProfileUpdate, onLogout }: KycP
     const key = TEST_KEY[purpose];
     const busy = slot.stage !== null && slot.stage !== 'done';
     const attached = attachedPurposes.has(purpose);
+    // Upload stays off until the client-side checks pass: a valid file, and a document type for the ID.
+    const checksFail =
+      (slot.file !== null && fileProblemMessage(purpose, slot.file) !== null) ||
+      (purpose === 'kycId' && documentType === '');
     return (
       <div
         key={purpose}
@@ -317,12 +314,17 @@ export function KycPage({ token, reviewStatus, onProfileUpdate, onLogout }: KycP
             <button
               type="button"
               data-testid={`kyc-${key}-upload`}
-              disabled={busy || slot.uploaded}
+              disabled={busy || slot.uploaded || checksFail}
               onClick={() => void upload(purpose)}
               className="rounded-xl bg-brand-primary px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
             >
-              {slot.error && !busy ? 'Try again' : 'Upload'}
+              {slot.error && !busy && !checksFail ? 'Try again' : 'Upload'}
             </button>
+            {purpose === 'kycId' && documentType === '' ? (
+              <p data-testid="kyc-id-needs-type" className="self-center text-xs text-brand-muted">
+                Choose the document type above first.
+              </p>
+            ) : null}
             <button
               type="button"
               data-testid={`kyc-${key}-discard`}
@@ -390,21 +392,6 @@ export function KycPage({ token, reviewStatus, onProfileUpdate, onLogout }: KycP
                   ))}
                 </select>
                 <FieldError name="documentType" text={idFieldErrors.documentType} />
-              </div>
-              <div className="mt-3">
-                <label htmlFor="kyc-id-number" className="text-xs font-semibold uppercase tracking-wider text-brand-muted">
-                  ID number
-                </label>
-                <input
-                  id="kyc-id-number"
-                  data-testid="kyc-id-number"
-                  className={SELECT_CLASS}
-                  value={idNumber}
-                  maxLength={32}
-                  onChange={(event) => setIdNumber(event.target.value)}
-                  autoComplete="off"
-                />
-                <FieldError name="idNumber" text={idFieldErrors.idNumber} />
               </div>
             </div>
             {renderSlot('kycPhoto')}

@@ -3,6 +3,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { ApiException } from '../common/api-error';
 import type { DatabaseService } from '../database/database.service';
+import type { NotificationsService } from '../notifications/notifications.service';
 import { SavePersonalDetailsDto } from './dto/save-personal-details.dto';
 import { ProfilesService } from './profiles.service';
 
@@ -43,7 +44,11 @@ describe('ProfilesService.savePersonalDetails age gate', () => {
   beforeEach(() => {
     jest.useFakeTimers({ now: NOW });
     db = fakeDb();
-    service = new ProfilesService(db as unknown as DatabaseService);
+    // Change tracking only wraps the save here; its rules are covered in notifications.service.spec.ts.
+    const notifications = {
+      trackProfileChanges: <T>(_userId: string, save: () => Promise<T>) => save(),
+    } as unknown as NotificationsService;
+    service = new ProfilesService(db as unknown as DatabaseService, notifications);
   });
 
   afterEach(() => {

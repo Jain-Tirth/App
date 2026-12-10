@@ -97,12 +97,12 @@ export class KycService {
     transitionKycStatus(verification.status, 'documentAttached');
     validateDeclaredUpload(input.purpose, input.contentType, input.sizeBytes);
 
-    if (input.purpose === 'kycId' && input.documentType && input.idNumber) {
-      const idNumber = normalizeIdNumber(input.idNumber);
+    if (input.purpose === 'kycId' && input.documentType) {
+      const idNumber = input.idNumber ? normalizeIdNumber(input.idNumber) : null;
       await this.repository.setIdDetails(verification.id, {
         documentType: input.documentType,
-        idNumberEncrypted: this.cipher.encrypt(idNumber),
-        idNumberLast4: lastFour(idNumber),
+        idNumberEncrypted: idNumber ? this.cipher.encrypt(idNumber) : null,
+        idNumberLast4: idNumber ? lastFour(idNumber) : null,
       });
     }
 

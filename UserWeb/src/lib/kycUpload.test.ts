@@ -35,7 +35,7 @@ describe('uploadKycFile', () => {
     const stages: UploadStage[] = [];
     const result = await uploadKycFile(
       d,
-      { purpose: 'kycId', file, documentType: 'pan', idNumber: ' ABCDE1234F ' },
+      { purpose: 'kycId', file, documentType: 'pan' },
       (stage) => stages.push(stage),
     );
     expect(result).toBe(verification);
@@ -46,7 +46,6 @@ describe('uploadKycFile', () => {
       sizeBytes: 3,
       fileName: 'id.png',
       documentType: 'pan',
-      idNumber: 'ABCDE1234F',
     });
     expect(d.putToStorage).toHaveBeenCalledWith(
       'https://storage.example/put',

@@ -25,7 +25,7 @@ const logStream = createWriteStream(logPath);
 let logText = '';
 const child = spawn(process.execPath, ['dist/main.js'], {
   cwd: BACKEND,
-  env: { ...process.env, DATABASE_URL: DB, PORT: String(PORT), NODE_ENV: 'development', STORAGE_PROVIDER: 'fake', KYC_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64') },
+  env: { ...process.env, DATABASE_URL: DB, PORT: String(PORT), NODE_ENV: 'development', STORAGE_PROVIDER: 'fake', KYC_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'), TRUST_PROXY_HOPS: '1' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 for (const s of [child.stdout, child.stderr]) s.on('data', (c) => { logText += c.toString(); logStream.write(c); });

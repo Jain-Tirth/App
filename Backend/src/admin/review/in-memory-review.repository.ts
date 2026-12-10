@@ -83,7 +83,7 @@ export class InMemoryReviewRepository implements ReviewRepository {
       targetId: entry.targetId,
       action: 'VIEW_DOCUMENT',
       reasonCode: null,
-      notes: null,
+      notes: entry.reason ?? null,
       statusBefore: null,
       statusAfter: null,
       requestId: entry.audit.requestId,
@@ -91,6 +91,17 @@ export class InMemoryReviewRepository implements ReviewRepository {
       userAgent: entry.audit.userAgent,
       createdAt: entry.now,
     });
+  }
+
+  async recordDocumentViewWithinLimit(entry: DocumentViewEntry, since: Date, perHour: number): Promise<'ok' | 'beyondLimit' | 'needsReason'> {
+    const beyond = (await this.countDocumentViews(entry.adminId, since)) >= perHour;
+    if (beyond && !entry.reason) return 'needsReason';
+    await this.recordDocumentView(entry);
+    return beyond ? 'beyondLimit' : 'ok';
+  }
+
+  async countDocumentViews(adminId: string, since: Date): Promise<number> {
+    return this.auditLog.filter((row) => row.adminId === adminId && row.action === 'VIEW_DOCUMENT' && row.createdAt >= since).length;
   }
 
   async applyDecision(

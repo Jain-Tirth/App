@@ -1,3 +1,5 @@
+import { detectContact, detectPaymentSolicitation } from '../chat/chat-rules';
+import { bioContactDetails, bioPaymentSolicitation, recordContentFlag } from '../moderation/content-flags';
 import {
   BadRequestException,
   HttpStatus,
@@ -9,6 +11,7 @@ import { ApiException } from '../common/api-error';
 import { env } from '../config/env';
 import { evaluateAgeGate } from './age-gate';
 import { DatabaseService } from '../database/database.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { SaveAdditionalDetailsDto } from './dto/save-additional-details.dto';
 import { SaveLocationDetailsDto } from './dto/save-location-details.dto';
 import { SavePersonalDetailsDto } from './dto/save-personal-details.dto';
@@ -43,7 +46,10 @@ interface RawProfilePayload {
 
 @Injectable()
 export class ProfilesService {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(
+    private readonly db: DatabaseService,
+    private readonly notifications: NotificationsService,
+  ) {}
 
   async getMyProfile(currentUser: AuthenticatedUser) {
     const rawResult = await this.db.callFunctionSingle<{
@@ -86,24 +92,26 @@ export class ProfilesService {
     this.assertAgeAllowed(dto);
     await this.assertUserVerified(currentUser.sub);
 
-    if (dto.gender) {
-      await this.db.query('UPDATE "Users" SET "gender" = $1 WHERE "id" = $2', [
-        dto.gender,
-        currentUser.sub,
-      ]);
-    }
+    await this.notifications.trackProfileChanges(currentUser.sub, async () => {
+      if (dto.gender) {
+        await this.db.query('UPDATE "Users" SET "gender" = $1 WHERE "id" = $2', [
+          dto.gender,
+          currentUser.sub,
+        ]);
+      }
 
-    await this.db.callFunction('fn_save_step_1_personal', [
-      currentUser.sub,
-      dto.dateOfBirth,
-      dto.heightCm ?? null,
-      dto.weightKg ?? null,
-      dto.physicalStatus ?? null,
-      dto.maritalStatus ?? null,
-      dto.spokenLanguages ?? [],
-      dto.eatingHabits ?? null,
-      dto.residentStatus ?? null,
-    ]);
+      await this.db.callFunction('fn_save_step_1_personal', [
+        currentUser.sub,
+        dto.dateOfBirth,
+        dto.heightCm ?? null,
+        dto.weightKg ?? null,
+        dto.physicalStatus ?? null,
+        dto.maritalStatus ?? null,
+        dto.spokenLanguages ?? [],
+        dto.eatingHabits ?? null,
+        dto.residentStatus ?? null,
+      ]);
+    });
 
     return this.getMyProfile(currentUser);
   }
@@ -114,16 +122,18 @@ export class ProfilesService {
   ) {
     await this.assertProfileExists(currentUser.sub);
 
-    await this.db.callFunction('fn_save_step_2_religious', [
-      currentUser.sub,
-      dto.religion ?? null,
-      dto.caste ?? null,
-      dto.subcaste ?? null,
-      dto.openToAnySubcaste ?? false,
-      dto.gothra ?? null,
-      dto.dosh ?? null,
-      dto.manglik ?? null,
-    ]);
+    await this.notifications.trackProfileChanges(currentUser.sub, () =>
+      this.db.callFunction('fn_save_step_2_religious', [
+        currentUser.sub,
+        dto.religion ?? null,
+        dto.caste ?? null,
+        dto.subcaste ?? null,
+        dto.openToAnySubcaste ?? false,
+        dto.gothra ?? null,
+        dto.dosh ?? null,
+        dto.manglik ?? null,
+      ]),
+    );
 
     return this.getMyProfile(currentUser);
   }
@@ -134,12 +144,14 @@ export class ProfilesService {
   ) {
     await this.assertProfileExists(currentUser.sub);
 
-    await this.db.callFunction('fn_save_step_3_location', [
-      currentUser.sub,
-      dto.country ?? null,
-      dto.state ?? null,
-      dto.city ?? null,
-    ]);
+    await this.notifications.trackProfileChanges(currentUser.sub, () =>
+      this.db.callFunction('fn_save_step_3_location', [
+        currentUser.sub,
+        dto.country ?? null,
+        dto.state ?? null,
+        dto.city ?? null,
+      ]),
+    );
 
     return this.getMyProfile(currentUser);
   }
@@ -150,14 +162,16 @@ export class ProfilesService {
   ) {
     await this.assertProfileExists(currentUser.sub);
 
-    await this.db.callFunction('fn_save_step_4_professional', [
-      currentUser.sub,
-      dto.education ?? null,
-      dto.employmentType ?? null,
-      dto.occupation ?? null,
-      dto.incomeCurrency ?? 'INR',
-      dto.annualIncomeRange ?? null,
-    ]);
+    await this.notifications.trackProfileChanges(currentUser.sub, () =>
+      this.db.callFunction('fn_save_step_4_professional', [
+        currentUser.sub,
+        dto.education ?? null,
+        dto.employmentType ?? null,
+        dto.occupation ?? null,
+        dto.incomeCurrency ?? 'INR',
+        dto.annualIncomeRange ?? null,
+      ]),
+    );
 
     return this.getMyProfile(currentUser);
   }
@@ -167,6 +181,19 @@ export class ProfilesService {
     dto: SaveAdditionalDetailsDto,
   ) {
     await this.assertProfileExists(currentUser.sub);
+
+    // SEC-35: a bio is shown to strangers, so it never asks for money or carries contact details.
+    for (const text of [dto.aboutMyself, dto.lookingFor]) {
+      if (!text) continue;
+      if (detectPaymentSolicitation(text)) {
+        await recordContentFlag(this.db, currentUser.sub, 'bio', 'payment');
+        throw bioPaymentSolicitation();
+      }
+      if (detectContact(text).length > 0) {
+        await recordContentFlag(this.db, currentUser.sub, 'bio', 'contact');
+        throw bioContactDetails();
+      }
+    }
 
     await this.db.callFunction('fn_save_step_5_family_bio', [
       currentUser.sub,

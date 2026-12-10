@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { api, onAccountDeletionPending, onProfileNotApproved } from './api';
 import { clearAllExportRequests } from './lib/exportRequest';
+import { trackAppOpen } from './lib/analytics';
 import { DeletedPendingPage } from './pages/DeletedPendingPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { hasErrorCode } from './apiError';
@@ -11,6 +12,7 @@ import { clearPwaUserData } from './pwa/clearUserData';
 import { routeForStatus } from './lib/profileStatus';
 import { ConsentGate } from './components/ConsentPanels';
 import { ErrorNotice } from './components/ErrorNotice';
+import { IncompleteProfileBanner } from './components/IncompleteProfileBanner';
 import { describeError, type FriendlyError } from './errors/messages';
 import type { LoginResponse, ProfileResponse, ProfileReviewStatus } from './types';
 import { LandingPage } from './pages/LandingPage';
@@ -26,6 +28,23 @@ import { AppPage } from './pages/AppPage';
 import { ProfileDetailPage } from './pages/ProfileDetailPage';
 import { InterestsPage } from './pages/InterestsPage';
 import { ShortlistsPage } from './pages/ShortlistsPage';
+import { NotificationsPage } from './pages/NotificationsPage';
+import { BillingPage } from './pages/BillingPage';
+import { BiodataPage } from './pages/BiodataPage';
+import { HoroscopePage } from './pages/HoroscopePage';
+import { InvitePage } from './pages/InvitePage';
+import { SuccessStoriesPage } from './pages/SuccessStoriesPage';
+import { PublicStoriesPage } from './pages/PublicStoriesPage';
+import { AcceptHandoverPage } from './pages/AcceptHandoverPage';
+import { CallHost } from './components/CallHost';
+import { ElitePage } from './pages/ElitePage';
+import { EventsPage } from './pages/EventsPage';
+import { UndoContactChangePage } from './pages/UndoContactChangePage';
+import { PremiumSearchPage } from './pages/PremiumSearchPage';
+import { SupportListPage, SupportThreadPage } from './pages/SupportPage';
+import { InvoicePage } from './pages/InvoicePage';
+import { ChatInboxPage } from './pages/ChatInboxPage';
+import { ChatStartPage, ChatThreadPage } from './pages/ChatThreadPage';
 
 const OTP_CONTEXT_KEY = 'user_otp_context';
 const LOGGED_OUT_EVERYWHERE_NOTICE = 'You have been logged out of all devices.';
@@ -83,6 +102,20 @@ function AppRouter() {
     return () => onAccountDeletionPending(null);
   }, []);
 
+  /**
+   * A member's own sign-out. This device signs out at once; the server session
+   * (refresh token) is ended by POST /auth/logout in the background. A failed
+   * call (offline, already expired) must not keep the member signed in here,
+   * and the server session still expires on its own.
+   */
+  const logout = useCallback(() => {
+    const token = localStorage.getItem('user_access_token');
+    clearSession();
+    if (token) {
+      void api.logout(token).catch(() => undefined);
+    }
+  }, [clearSession]);
+
   const handleLoggedOutEverywhere = useCallback(() => {
     clearSession();
     setLoginNotice(LOGGED_OUT_EVERYWHERE_NOTICE);
@@ -124,6 +157,11 @@ function AppRouter() {
     }
   }, [accessToken, loadProfile]);
 
+  // One "app_open" per browser session for the retention cohorts (phase 3 story 9).
+  useEffect(() => {
+    if (accessToken) trackAppOpen(accessToken);
+  }, [accessToken]);
+
   // The status only ever comes from GET /profiles/me. A member with no profile row yet is a draft.
   const reviewStatus: ProfileReviewStatus = profile?.profile?.user?.profileReviewStatus ?? 'draft';
   const isProfileComplete =
@@ -154,7 +192,19 @@ function AppRouter() {
   }
 
   function member(token: string, page: ReactNode) {
-    return <ConsentGate token={token}>{page}</ConsentGate>;
+    // Draft and needsChanges members see what is still missing on every screen.
+    const incomplete = reviewStatus === 'draft' || reviewStatus === 'needsChanges';
+    return (
+      <ConsentGate token={token}>
+        {incomplete ? (
+          <IncompleteProfileBanner
+            token={token}
+            refreshKey={`${reviewStatus}:${profile?.completion?.completedSteps ?? 0}`}
+          />
+        ) : null}
+        {page}
+      </ConsentGate>
+    );
   }
 
   // A pending deletion owns every route: one screen with the purge date and the cancel option.
@@ -167,7 +217,7 @@ function AppRouter() {
             <DeletedPendingPage
               token={accessToken}
               purgeAt={deletion.purgeAt}
-              onLogout={clearSession}
+              onLogout={logout}
               onCancelled={() => {
                 setDeletion(null);
                 setLoadError(null);
@@ -203,7 +253,7 @@ function AppRouter() {
         >
           Try again
         </button>
-        <button type="button" onClick={clearSession} className="text-xs text-brand-muted underline">
+        <button type="button" onClick={logout} className="text-xs text-brand-muted underline">
           Sign out
         </button>
       </div>
@@ -215,8 +265,11 @@ function AppRouter() {
   const mayEdit = reviewStatus === 'draft' || reviewStatus === 'needsChanges';
 
   return (
+    <>
+      {accessToken && reviewStatus === 'approved' ? <CallHost token={accessToken} /> : null}
     <Routes>
-      <Route path="/" element={<LandingPage />} />
+      {/* A signed-in member never lands on the marketing page: approved members go to recommendations. */}
+      <Route path="/" element={accessToken ? <Navigate to={nextStepPath} replace /> : <LandingPage />} />
       <Route
         path="/signup"
         element={
@@ -257,7 +310,7 @@ function AppRouter() {
               <SettingsPage
                 token={accessToken}
                 userId={profile?.profile?.userId ?? profile?.profile?.user?.id ?? 'member'}
-                onLogout={clearSession}
+                onLogout={logout}
                 onLoggedOutEverywhere={handleLoggedOutEverywhere}
                 onDeletionScheduled={(purgeAt) => setDeletion({ purgeAt })}
               />,
@@ -299,7 +352,7 @@ function AppRouter() {
                   token={accessToken}
                   reviewStatus={reviewStatus}
                   onProfileUpdate={setProfile}
-                  onLogout={clearSession}
+                  onLogout={logout}
                 />,
               )
             )
@@ -322,7 +375,7 @@ function AppRouter() {
                   status={reviewStatus}
                   profile={profile}
                   onProfileUpdate={setProfile}
-                  onLogout={clearSession}
+                  onLogout={logout}
                 />,
               )
             )
@@ -341,7 +394,7 @@ function AppRouter() {
                 <AppPage
                   token={accessToken}
                   profile={profile}
-                  onLogout={clearSession}
+                  onLogout={logout}
                   onProfileUpdate={setProfile}
                 />,
               )
@@ -358,10 +411,211 @@ function AppRouter() {
         element={
           accessToken ? (
             reviewStatus === 'approved' ? (
-              member(accessToken, <ProfileDetailPage token={accessToken} onLogout={clearSession} />)
+              member(accessToken, <ProfileDetailPage token={accessToken} onLogout={logout} />)
             ) : (
               <Navigate to={nextStepPath} replace />
             )
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/billing"
+        element={
+          accessToken ? (
+            reviewStatus === 'approved' ? (
+              member(accessToken, <BillingPage token={accessToken} />)
+            ) : (
+              <Navigate to={nextStepPath} replace />
+            )
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/discover/more"
+        element={
+          accessToken ? (
+            reviewStatus === 'approved' ? (
+              member(accessToken, <PremiumSearchPage token={accessToken} />)
+            ) : (
+              <Navigate to={nextStepPath} replace />
+            )
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/support"
+        element={
+          accessToken ? (
+            member(accessToken, <SupportListPage token={accessToken} />)
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/support/:ticketId"
+        element={
+          accessToken ? (
+            member(accessToken, <SupportThreadPage token={accessToken} />)
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/horoscope"
+        element={
+          accessToken ? (
+            reviewStatus === 'approved' ? (
+              member(accessToken, <HoroscopePage token={accessToken} />)
+            ) : (
+              <Navigate to={nextStepPath} replace />
+            )
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route path="/stories" element={<PublicStoriesPage backTo={accessToken ? '/app' : '/'} />} />
+      <Route path="/handover" element={<AcceptHandoverPage />} />
+      <Route path="/undo-contact-change" element={<UndoContactChangePage />} />
+      <Route
+        path="/events"
+        element={
+          accessToken ? (
+            reviewStatus === 'approved' ? (
+              member(accessToken, <EventsPage token={accessToken} />)
+            ) : (
+              <Navigate to={nextStepPath} replace />
+            )
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/elite"
+        element={
+          accessToken ? (
+            reviewStatus === 'approved' ? (
+              member(accessToken, <ElitePage token={accessToken} />)
+            ) : (
+              <Navigate to={nextStepPath} replace />
+            )
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/success-stories"
+        element={
+          accessToken ? (
+            reviewStatus === 'approved' ? (
+              member(accessToken, <SuccessStoriesPage token={accessToken} />)
+            ) : (
+              <Navigate to={nextStepPath} replace />
+            )
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/invite"
+        element={
+          accessToken ? (
+            reviewStatus === 'approved' ? (
+              member(accessToken, <InvitePage token={accessToken} />)
+            ) : (
+              <Navigate to={nextStepPath} replace />
+            )
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/biodata"
+        element={
+          accessToken ? (
+            reviewStatus === 'approved' ? (
+              member(accessToken, <BiodataPage token={accessToken} />)
+            ) : (
+              <Navigate to={nextStepPath} replace />
+            )
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/billing/invoices/:invoiceId"
+        element={
+          accessToken ? (
+            reviewStatus === 'approved' ? (
+              member(accessToken, <InvoicePage token={accessToken} />)
+            ) : (
+              <Navigate to={nextStepPath} replace />
+            )
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/chat"
+        element={
+          accessToken ? (
+            reviewStatus === 'approved' ? (
+              member(accessToken, <ChatInboxPage token={accessToken} />)
+            ) : (
+              <Navigate to={nextStepPath} replace />
+            )
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/chat/with/:profileRef"
+        element={
+          accessToken ? (
+            reviewStatus === 'approved' ? (
+              member(accessToken, <ChatStartPage token={accessToken} />)
+            ) : (
+              <Navigate to={nextStepPath} replace />
+            )
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/chat/:conversationId"
+        element={
+          accessToken ? (
+            reviewStatus === 'approved' ? (
+              member(accessToken, <ChatThreadPage token={accessToken} />)
+            ) : (
+              <Navigate to={nextStepPath} replace />
+            )
+          ) : (
+            <Navigate to="/login" replace />
+          )
+        }
+      />
+      <Route
+        path="/notifications"
+        element={
+          accessToken ? (
+            member(accessToken, <NotificationsPage token={accessToken} />)
           ) : (
             <Navigate to="/login" replace />
           )
@@ -372,7 +626,7 @@ function AppRouter() {
         element={
           accessToken ? (
             reviewStatus === 'approved' ? (
-              member(accessToken, <InterestsPage token={accessToken} onLogout={clearSession} />)
+              member(accessToken, <InterestsPage token={accessToken} onLogout={logout} />)
             ) : (
               <Navigate to={nextStepPath} replace />
             )
@@ -386,7 +640,7 @@ function AppRouter() {
         element={
           accessToken ? (
             reviewStatus === 'approved' ? (
-              member(accessToken, <ShortlistsPage token={accessToken} onLogout={clearSession} />)
+              member(accessToken, <ShortlistsPage token={accessToken} onLogout={logout} />)
             ) : (
               <Navigate to={nextStepPath} replace />
             )
@@ -395,8 +649,9 @@ function AppRouter() {
           )
         }
       />
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route path="*" element={<Navigate to={accessToken ? nextStepPath : '/'} replace />} />
     </Routes>
+    </>
   );
 }
 

@@ -5,9 +5,11 @@ import {
   HttpException,
   HttpStatus,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { Request, Response } from 'express';
+import { SecurityMonitor } from '../security/security-monitor.service';
 import { ApiException, type ApiErrorEnvelope } from './api-error';
 
 interface ErrorDescription {
@@ -21,6 +23,9 @@ interface ErrorDescription {
 export class ApiExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(ApiExceptionFilter.name);
 
+  /** The monitor is optional: counting security signals must never be a reason a response fails. */
+  constructor(@Optional() private readonly monitor?: SecurityMonitor) {}
+
   catch(exception: unknown, host: ArgumentsHost): void {
     const context = host.switchToHttp();
     const request = context.getRequest<Request & { requestId?: string }>();
@@ -28,12 +33,17 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const requestId = request.requestId ?? randomUUID();
     const description = this.describe(exception);
 
-    if (description.status >= HttpStatus.INTERNAL_SERVER_ERROR) {
+    if (exception instanceof ApiException && exception.status === HttpStatus.SERVICE_UNAVAILABLE) {
+      // A deliberate 503 (maintenance mode): one quiet line, not an error with a stack trace per request.
+      this.logger.warn(`${request.method} ${request.url} [${requestId}] ${exception.code}`);
+    } else if (description.status >= HttpStatus.INTERNAL_SERVER_ERROR) {
       this.logger.error(
         `${request.method} ${request.url} [${requestId}]`,
         exception instanceof Error ? exception.stack : String(exception),
       );
     }
+
+    this.monitor?.observe({ method: request.method, path: request.path, status: description.status, code: description.code });
 
     const body: ApiErrorEnvelope = {
       code: description.code,

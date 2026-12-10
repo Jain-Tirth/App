@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Briefcase, MapPin, Sparkles } from 'lucide-react';
 import { api } from '../api';
 import { hasErrorCode } from '../apiError';
@@ -150,9 +150,14 @@ function InterestRow({ item, tab, onAct }: InterestRowProps) {
         ) : null}
       </div>
       {chat ? (
-        <p data-testid="interest-chat" className="mt-3 text-xs font-medium text-emerald-800">
-          {chat}
-        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <p data-testid="interest-chat" className="text-xs font-medium text-emerald-800">
+            {chat}
+          </p>
+          <Button asChild size="sm" variant="outline" data-testid="interest-message">
+            <Link to={`/chat/with/${encodeURIComponent(member.profileRef)}`}>Message</Link>
+          </Button>
+        </div>
       ) : null}
       {allowedActions(tab, item.status).length > 0 ? (
         <div className="mt-4 flex flex-wrap gap-2">
@@ -180,8 +185,16 @@ interface InterestsPageProps {
 }
 
 export function InterestsPage({ token, onLogout }: InterestsPageProps) {
-  const [tab, setTab] = useState<InterestTab>('sent');
-  const [status, setStatus] = useState<'' | InterestStatus>('');
+  // A notification deep link may open a tab or a status filter (?tab=received, ?status=accepted).
+  const [searchParams] = useSearchParams();
+  const [tab, setTab] = useState<InterestTab>(() =>
+    searchParams.get('tab') === 'received' ? 'received' : 'sent',
+  );
+  const [status, setStatus] = useState<'' | InterestStatus>(() => {
+    const wanted = searchParams.get('status');
+    const match = STATUS_FILTERS.find((filter) => filter.value !== '' && filter.value === wanted);
+    return match ? match.value : '';
+  });
   const [items, setItems] = useState<InterestListItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);

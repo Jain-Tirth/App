@@ -2,6 +2,7 @@ import {
   IsIn,
   IsInt,
   IsNotEmpty,
+  IsOptional,
   IsString,
   Matches,
   MaxLength,
@@ -39,7 +40,8 @@ export class UploadUrlDto {
   @IsIn(KYC_DOCUMENT_TYPES)
   documentType?: KycDocumentType;
 
-  @ValidateIf(isIdUpload)
+  /** No longer collected by the app; still accepted, and format-checked, when sent. */
+  @IsOptional()
   @Matches(/^[A-Za-z0-9][A-Za-z0-9 -]{3,31}$/, {
     message: 'idNumber must be 4 to 32 letters, digits, spaces or hyphens',
   })

@@ -72,8 +72,9 @@ export interface ReviewSubject {
   kycStatus: string | null;
   documentType: string | null;
   idNumberLast4: string | null;
-  photo: { storageKey: string; contentType: string } | null;
-  idDocument: { storageKey: string; contentType: string } | null;
+  /** `checksum` is the SHA-256 recorded when the upload was checked; the review re-checks the stored file against it. */
+  photo: { storageKey: string; contentType: string; checksum?: string | null } | null;
+  idDocument: { storageKey: string; contentType: string; checksum?: string | null } | null;
   submittedAt: Date | null;
 }
 

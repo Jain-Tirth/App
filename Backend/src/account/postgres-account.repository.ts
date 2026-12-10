@@ -1,6 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service';
+import { notificationEvents } from '../notifications/notification-events';
 import {
+  NotificationsService,
+  type NotificationEmitter,
+} from '../notifications/notifications.service';
+import {
+  NOTIFICATION_KEY_CODES,
   NOTIFICATION_KEYS,
   type AccountRepository,
   type AccountSettings,
@@ -9,6 +15,7 @@ import {
   type DeletionState,
   type ExportArchive,
   type ExportRequestRecord,
+  type NotificationKey,
   type NotificationPrefs,
   type SettingsPatch,
 } from './account.types';
@@ -16,15 +23,21 @@ import { recordAccountAudit } from './postgres-account-audit';
 
 type Db = Pick<DatabaseService, 'query' | 'transaction'>;
 
-const SETTINGS_COLUMNS = `"language", "notificationPrefs", "profileVisibility"`;
+/**
+ * The phase 1 in-app toggles, now stored as in-app channel choices in
+ * "NotificationPreferences" (no row means the default, on).
+ */
+const SETTINGS_COLUMNS = `u."language", u."profileVisibility",
+  (SELECT jsonb_object_agg(np."code", np."enabled") FROM "NotificationPreferences" np
+   WHERE np."userId" = u."id" AND np."channel" = 'in_app') AS "inApp"`;
 const EXPORT_COLUMNS = `"id", "status", "requestedAt", "expiresAt", "archive"`;
 
 function toSettings(row: any): AccountSettings {
-  const stored = (row.notificationPrefs ?? {}) as Partial<NotificationPrefs>;
+  const inApp = (row.inApp ?? {}) as Record<string, boolean>;
   const notifications = {} as NotificationPrefs;
 
   for (const key of NOTIFICATION_KEYS) {
-    notifications[key] = stored[key] ?? true;
+    notifications[key] = inApp[NOTIFICATION_KEY_CODES[key]] ?? true;
   }
 
   return {
@@ -53,11 +66,14 @@ function toDeletion(row: any): DeletionState {
 
 @Injectable()
 export class PostgresAccountRepository implements AccountRepository {
-  constructor(@Inject(DatabaseService) private readonly db: Db) {}
+  constructor(
+    @Inject(DatabaseService) private readonly db: Db,
+    @Inject(NotificationsService) private readonly notifications: NotificationEmitter,
+  ) {}
 
   async getSettings(userId: string): Promise<AccountSettings | null> {
     const result = await this.db.query(
-      `SELECT ${SETTINGS_COLUMNS} FROM "Users" WHERE "id" = $1`,
+      `SELECT ${SETTINGS_COLUMNS} FROM "Users" u WHERE u."id" = $1`,
       [userId],
     );
 
@@ -68,23 +84,33 @@ export class PostgresAccountRepository implements AccountRepository {
     userId: string,
     patch: SettingsPatch,
   ): Promise<AccountSettings> {
-    const result = await this.db.query(
-      `UPDATE "Users"
-       SET "language" = COALESCE($2::text, "language"),
-           "profileVisibility" = COALESCE($3::text, "profileVisibility"),
-           "notificationPrefs" = "notificationPrefs" || $4::jsonb,
-           "updatedAt" = CURRENT_TIMESTAMP
-       WHERE "id" = $1
-       RETURNING ${SETTINGS_COLUMNS}`,
-      [
-        userId,
-        patch.language ?? null,
-        patch.profileVisibility ?? null,
-        JSON.stringify(patch.notifications ?? {}),
-      ],
-    );
+    return this.db.transaction(async (client) => {
+      await client.query(
+        `UPDATE "Users"
+         SET "language" = COALESCE($2::text, "language"),
+             "profileVisibility" = COALESCE($3::text, "profileVisibility"),
+             "updatedAt" = CURRENT_TIMESTAMP
+         WHERE "id" = $1`,
+        [userId, patch.language ?? null, patch.profileVisibility ?? null],
+      );
 
-    return toSettings(result.rows[0]);
+      for (const [key, enabled] of Object.entries(patch.notifications ?? {})) {
+        await client.query(
+          `INSERT INTO "NotificationPreferences" ("userId", "code", "channel", "enabled")
+           VALUES ($1, $2, 'in_app', $3)
+           ON CONFLICT ("userId", "code", "channel")
+           DO UPDATE SET "enabled" = EXCLUDED."enabled", "updatedAt" = CURRENT_TIMESTAMP`,
+          [userId, NOTIFICATION_KEY_CODES[key as NotificationKey], enabled],
+        );
+      }
+
+      const result = await client.query(
+        `SELECT ${SETTINGS_COLUMNS} FROM "Users" u WHERE u."id" = $1`,
+        [userId],
+      );
+
+      return toSettings(result.rows[0]);
+    });
   }
 
   async revokeAllSessions(userId: string, audit: AuditContext): Promise<void> {
@@ -96,6 +122,7 @@ export class PostgresAccountRepository implements AccountRepository {
         [userId],
       );
       await client.query(`DELETE FROM "UserSessions" WHERE "userId" = $1`, [userId]);
+      await client.query(`DELETE FROM "NativeSessions" WHERE "userId" = $1`, [userId]);
       await recordAccountAudit(client, { userId, eventType: 'logout_all', context: audit });
     });
   }
@@ -232,6 +259,43 @@ export class PostgresAccountRepository implements AccountRepository {
       [userId],
     );
 
+    // Phase 3 data about the member. Other members appear only by profile ID and first name, never by internal ID.
+    const stories = await this.db.query(
+      `SELECT s."displayNames", s.story, s."weddingMonth", s.city, s.status, s."createdAt", s."publishedAt",
+              CASE WHEN s."submittedBy" = $1 THEN 'submitter' ELSE 'partner' END AS "yourRole"
+       FROM "SuccessStories" s WHERE s."submittedBy" = $1 OR s."partnerId" = $1 ORDER BY s."createdAt"`,
+      [userId],
+    );
+    const referral = await this.db.query(
+      `SELECT (SELECT code FROM "ReferralCodes" WHERE "userId" = $1) AS "yourCode",
+              (SELECT code FROM "Referrals" WHERE "referredUserId" = $1) AS "joinedWithCode",
+              (SELECT count(*)::int FROM "Referrals" WHERE "referrerId" = $1) AS "membersInvited"`,
+      [userId],
+    );
+    const experiments = await this.db.query(
+      `SELECT e.key, e.surface, a.variant, a."assignedAt" FROM "ExperimentAssignments" a JOIN "Experiments" e ON e.id = a."experimentId"
+       WHERE a."userId" = $1 ORDER BY a."assignedAt"`,
+      [userId],
+    );
+    const events = await this.db.query(
+      `SELECT name, props, "createdAt" FROM "AnalyticsEvents" WHERE "userId" = $1 ORDER BY "createdAt" DESC LIMIT 1000`,
+      [userId],
+    );
+    const eliteClient = await this.db.query(`SELECT status, "startedAt", "endedAt" FROM "EliteClients" WHERE "userId" = $1`, [userId]);
+    const eliteIntros = await this.db.query(
+      `SELECT i.note, i.status, i."createdAt", CASE WHEN i."clientId" = $1 THEN 'client' ELSE 'candidate' END AS "yourRole",
+              p."profileRef" AS "otherProfileRef", split_part(btrim(o.name), ' ', 1) AS "otherFirstName"
+       FROM "EliteIntroductions" i
+         JOIN "Users" o ON o.id = CASE WHEN i."clientId" = $1 THEN i."candidateId" ELSE i."clientId" END
+         LEFT JOIN "Profiles" p ON p."userId" = o.id
+       WHERE i."clientId" = $1 OR i."candidateId" = $1 ORDER BY i."createdAt"`,
+      [userId],
+    );
+    const eliteMeetings = await this.db.query(
+      `SELECT "scheduledAt", "durationMinutes", mode, agenda, status FROM "EliteMeetings" WHERE "clientId" = $1 ORDER BY "scheduledAt"`,
+      [userId],
+    );
+
     const lists = new Map<string, any>();
 
     for (const row of shortlists.rows) {
@@ -275,6 +339,15 @@ export class PostgresAccountRepository implements AccountRepository {
           .map(asRecord),
       },
       shortlists: [...lists.values()],
+      successStories: stories.rows,
+      referrals: referral.rows[0] ?? null,
+      experiments: experiments.rows,
+      analyticsEvents: events.rows,
+      elite: {
+        membership: eliteClient.rows[0] ?? null,
+        introductions: eliteIntros.rows,
+        meetings: eliteMeetings.rows,
+      },
     };
   }
 
@@ -314,6 +387,10 @@ export class PostgresAccountRepository implements AccountRepository {
         eventType: 'deletion_requested',
         context: audit,
       });
+      await this.notifications.emit(
+        notificationEvents.deletionScheduled(userId, requestedAt, purgeAt),
+        client,
+      );
 
       return toDeletion(updated.rows[0]);
     });

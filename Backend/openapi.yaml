@@ -10,6 +10,18 @@ info:
 servers:
   - url: /api/v1
 tags:
+  - name: Horoscope
+    description: 'Member horoscope details (phase 3 story 1). Premium-visible by default; the owner can make them public'
+  - name: Moderation
+    description: 'Member reports, automatic hiding after repeated reports (SEC-35) and moderator decisions'
+  - name: Security
+    description: 'Security alerts raised from counted signals (SEC-43)'
+  - name: Operations
+    description: Feature flags, maintenance mode, minimum versions, support, taxonomy and broadcasts
+  - name: Biodata
+    description: Downloadable biodata PDF, share links and generation stats
+  - name: Billing
+    description: Plans, checkout, payment verification and provider webhooks
   - name: Consents
     description: Versioned consent documents and append-only consent records
   - name: Auth
@@ -22,6 +34,20 @@ tags:
     description: Private named shortlists of approved profiles
   - name: Account
     description: Account settings, logout everywhere, data export and account deletion
+  - name: Notifications
+    description: In-app notifications
+  - name: Referrals
+    description: 'Invite codes and link tracking (phase 3 story 3)'
+  - name: Success stories
+    description: 'Member stories with both partners'' consent and admin review (phase 3 story 4)'
+  - name: Experiments
+    description: 'A/B tests on ranking and the paywall, product events, funnel and cohorts (phase 3 story 9)'
+  - name: Elite
+    description: 'Assisted service: relationship managers, curated introductions, meetings (phase 3 story 8; off until elite.enabled)'
+  - name: Video
+    description: 'Video calls between mutual matches (phase 3 story 6; off until video.calls.enabled)'
+  - name: Events
+    description: 'Moderated live events (phase 3 story 7; off until events.enabled)'
 security:
   - bearerAuth: []
 paths:
@@ -180,6 +206,1055 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: |
+            OTP_DELIVERY_FAILED. The account was created but the code could not
+            be emailed; registering again reuses the unverified account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /auth/otp/verify:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Verify the emailed code and sign the member in
+      description: |
+        `otpToken` is required: the 4-digit code is always checked against the
+        token issued with it at registration or resend. Answers with the member
+        and a token pair.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [countryCode, mobileNumber, otpCode, otpToken]
+              properties:
+                countryCode: { type: string, pattern: '^\+\d{1,4}$' }
+                mobileNumber: { type: string, pattern: '^\d{10}$' }
+                otpCode: { type: string, pattern: '^\d{4}$' }
+                otpToken: { type: string, minLength: 1 }
+                clientType: { type: string, enum: [web, native], description: "'native' for the phone app: its own session, separate from the website's" }
+      responses:
+        '201':
+          description: Verified; the member is signed in
+        '400':
+          description: Validation failure, wrong code, or a token for another number
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          description: The OTP token is invalid or has expired
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /profiles/me/checklist:
+    get:
+      tags: [Profiles]
+      summary: What is still missing before the profile can be submitted
+      description: |
+        Uses the same item names as SUBMISSION_INCOMPLETE (`step-1`..`step-5`,
+        `ageGate`, `consent`, `kycPhoto`, `kycId`). Only a draft or
+        needsChanges profile can be incomplete; any other status answers with
+        an empty list. Drives the incomplete-profile banner.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The member's status and missing items
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, missing]
+                properties:
+                  status:
+                    type: string
+                    enum: [draft, submitted, approved, needsChanges, rejected]
+                  missing:
+                    type: array
+                    items: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /notifications:
+    get:
+      tags: [Notifications]
+      summary: The member's latest 50 notifications, newest first
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Notifications
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Notification'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /notifications/unread-count:
+    get:
+      tags: [Notifications]
+      summary: Number of unread notifications (badge)
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Unread count
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count]
+                properties:
+                  count: { type: integer, minimum: 0 }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /notifications/{id}/read:
+    post:
+      tags: [Notifications]
+      summary: Mark one of the member's notifications read
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Marked read
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: NOTIFICATION_NOT_FOUND (unknown, or another member's)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /entitlements/me:
+    get:
+      tags: [Entitlements]
+      summary: The caller's resolved entitlements, plan, membership and limits
+      description: |
+        Resolved on the server per request (spec/08). With billing off (launch
+        mode) every capability whose `freeInLaunchMode` is true is allowed. The
+        client may cache this for at most 60 seconds and never decides access.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Resolution
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntitlementResolution'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /billing/plans:
+    get:
+      tags: [Entitlements]
+      summary: Active plans with their active prices (amounts in minor units)
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Catalogue
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanCatalogue'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /app/config:
+    get:
+      tags: [Operations]
+      summary: 'What an app needs on start-up: feature flags, maintenance state, minimum versions'
+      description: |
+        Public and cacheable for 10 seconds. Always reachable, also during maintenance.
+      responses:
+        '200': { description: '`{ flags, maintenance: { enabled, message, until }, minVersion: { web, android, ios } }`' }
+  /taxonomy/{kind}:
+    get:
+      tags: [Operations]
+      summary: 'Active values of a pick-list (religion, community, education, occupation, language)'
+      parameters:
+        - { name: kind, in: path, required: true, schema: { type: string, enum: [religion, community, education, occupation, language] } }
+      responses:
+        '200': { description: '`{ kind, items: [{ value, labels }] }`' }
+        '404': { description: 'TAXONOMY_NOT_FOUND', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /support/tickets:
+    post:
+      tags: [Operations]
+      summary: 'Open a support request (up to 5 open, 10 a day)'
+      description: |
+        Members with the `support.priority` entitlement are marked priority and queued first.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201': { description: 'The ticket' }
+        '400': { description: 'VALIDATION_ERROR', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { description: 'TICKET_LIMIT', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '429': { description: 'RATE_LIMITED', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    get:
+      tags: [Operations]
+      summary: 'My support requests'
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: '`{ items }`' }
+  /support/tickets/{id}:
+    get:
+      tags: [Operations]
+      summary: 'One of my requests with its messages'
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: 'The ticket and messages' }
+        '404': { description: 'TICKET_NOT_FOUND', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /support/tickets/{id}/replies:
+    post:
+      tags: [Operations]
+      summary: 'Reply on my request (reopens it)'
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '201': { description: '`{ status: open }`' }
+        '404': { description: 'TICKET_NOT_FOUND', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { description: 'TICKET_CLOSED', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /support/tickets/{id}/close:
+    post:
+      tags: [Operations]
+      summary: 'Close my request'
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '201': { description: '`{ status: closed }`' }
+        '404': { description: 'TICKET_NOT_FOUND', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /admin/reports:
+    get:
+      tags: [Moderation]
+      summary: 'Report queue, most urgent first'
+      description: 'Each row carries the reported member first name, whether they are hidden, and how many distinct members have standing (open or upheld) reports against them. Also returns the auto-hide threshold and window.'
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string, enum: [open, upheld, dismissed], default: open } }
+      responses:
+        '200': { description: 'OK' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /admin/reports/{id}:
+    get:
+      tags: [Moderation]
+      summary: 'One report with its evidence and the moderation history of the reported member'
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: 'OK' }
+        '404': { description: 'REPORT_NOT_FOUND' }
+  /admin/reports/{id}/resolve:
+    post:
+      tags: [Moderation]
+      summary: 'Uphold or dismiss an open report'
+      description: 'Upholding keeps any hide. Dismissing recounts the standing reporters, and a member who falls below the threshold is shown again (recorded as an unhide by the system). Audited in AdminAuditLog and ModerationActions.'
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [outcome, note]
+              properties:
+                outcome: { type: string, enum: [upheld, dismissed] }
+                note: { type: string, minLength: 5, maxLength: 1000 }
+      responses:
+        '200': { description: 'Decided; `unhidden` says whether the member is shown again' }
+        '404': { description: 'REPORT_NOT_FOUND' }
+        '409': { description: 'REPORT_ALREADY_RESOLVED' }
+  /profiles/me/horoscope:
+    get:
+      tags: [Horoscope]
+      summary: 'The member''s own horoscope section; birthDate is always the verified date of birth; manglik and dosh come from the religious section'
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: 'OK' }
+        '409': { description: 'PROFILE_INCOMPLETE' }
+    put:
+      tags: [Horoscope]
+      summary: 'Save the whole horoscope section (an omitted field is cleared); editable at any time'
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                birthCountry: { type: string, maxLength: 100 }
+                birthState: { type: string, maxLength: 100 }
+                birthCity: { type: string, maxLength: 100 }
+                birthLatitude: { type: number, minimum: -90, maximum: 90, description: 'Birth place for the computed chart; give with birthLongitude or not at all. Private to the member: never shown to another member' }
+                birthLongitude: { type: number, minimum: -180, maximum: 180 }
+                birthTimezone: { type: string, maxLength: 64, description: 'IANA name such as Asia/Kolkata' }
+                birthTime: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', description: '24-hour HH:mm; must be empty when birthTimeAccuracy is unknown' }
+                birthTimeAccuracy: { type: string, enum: [exact, approximate, unknown], description: 'Defaults to exact when a time is given' }
+                rashi: { type: string, enum: [mesha, vrishabha, mithuna, karka, simha, kanya, tula, vrishchika, dhanu, makara, kumbha, meena] }
+                nakshatra: { type: string, enum: [ashwini, bharani, krittika, rohini, mrigashira, ardra, punarvasu, pushya, ashlesha, magha, purvaPhalguni, uttaraPhalguni, hasta, chitra, swati, vishakha, anuradha, jyeshtha, mula, purvaAshadha, uttaraAshadha, shravana, dhanishta, shatabhisha, purvaBhadrapada, uttaraBhadrapada, revati], description: 'Must fall in the rashi (a star spans one or two signs)' }
+                chartStyle: { type: string, enum: [northIndian, southIndian], default: northIndian }
+                matchMust: { type: boolean, default: false }
+                visibility: { type: string, enum: [premium, public], default: premium }
+      responses:
+        '200': { description: 'Saved; the section as stored. source is manual once a rashi or nakshatra is entered' }
+        '400': { description: 'VALIDATION_ERROR, HOROSCOPE_STAR_SIGN_MISMATCH, HOROSCOPE_TIME_UNKNOWN, HOROSCOPE_TIME_REQUIRED, HOROSCOPE_PLACE_INCOMPLETE, HOROSCOPE_TIMEZONE_INVALID, HOROSCOPE_CONTACT_DETAILS' }
+        '409': { description: 'PROFILE_INCOMPLETE' }
+  /profiles/{profileRef}/horoscope:
+    get:
+      tags: [Horoscope]
+      summary: 'Another member''s horoscope under the profile visibility rules. available=false when no rashi, nakshatra, time or janampatri; locked=true unless the owner made it public or the viewer has horoscope.full'
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: profileRef, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 'One of {available:false,matchMust}, {available:true,locked:true,matchMust} or the full details with janampatriAvailable' }
+        '404': { description: 'PROFILE_NOT_FOUND (also for hidden, blocked or unapproved profiles)' }
+  /profiles/me/horoscope/janampatri/uploads:
+    post:
+      tags: [Horoscope]
+      summary: 'Step 1 of a janampatri upload: a 10-minute signed PUT URL under horoscope/{userId}/. A ticket that was never completed is discarded'
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contentType, sizeBytes]
+              properties:
+                contentType: { type: string, enum: [application/pdf, image/jpeg, image/png] }
+                sizeBytes: { type: integer, minimum: 1, maximum: 10485760 }
+      responses:
+        '201': { description: '{uploadUrl, method: PUT, headers, expiresAt}' }
+        '400': { description: 'FILE_TYPE_NOT_ALLOWED, FILE_TOO_LARGE or VALIDATION_ERROR' }
+        '409': { description: 'PROFILE_INCOMPLETE' }
+  /profiles/me/horoscope/janampatri/complete:
+    post:
+      tags: [Horoscope]
+      summary: 'Step 2: the stored bytes are checked (size, SHA-256, file signature) and become the janampatri; the previous file is removed. Returns the horoscope section'
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [checksum]
+              properties:
+                checksum: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+      responses:
+        '200': { description: 'The horoscope section with janampatri {contentType, uploadedAt} and source uploaded' }
+        '400': { description: 'UPLOAD_NOT_FOUND (ticket kept, retry the PUT), SIZE_MISMATCH, CHECKSUM_MISMATCH or FILE_CONTENT_MISMATCH (the upload is discarded)' }
+  /profiles/me/horoscope/janampatri:
+    get:
+      tags: [Horoscope]
+      summary: 'A 10-minute signed read URL for the member''s own janampatri'
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: '{url, expiresAt, contentType}' }
+        '404': { description: 'JANAMPATRI_NOT_FOUND' }
+    delete:
+      tags: [Horoscope]
+      summary: 'Remove the janampatri and any upload in flight. Safe to repeat'
+      security: [{ bearerAuth: [] }]
+      responses:
+        '204': { description: 'Removed' }
+  /profiles/{profileRef}/horoscope/janampatri:
+    get:
+      tags: [Horoscope]
+      summary: 'Another member''s janampatri: same visibility as the profile; needs horoscope.full unless the owner made the horoscope public'
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: profileRef, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: '{url, expiresAt, contentType}' }
+        '403': { description: 'ENTITLEMENT_REQUIRED' }
+        '404': { description: 'PROFILE_NOT_FOUND or JANAMPATRI_NOT_FOUND' }
+  /admin/profiles/{userId}/janampatri:
+    get:
+      tags: [Horoscope]
+      summary: 'A member''s janampatri for an admin; each opening is written to the admin audit log (VIEW_JANAMPATRI)'
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: '{url, expiresAt, contentType}' }
+        '404': { description: 'JANAMPATRI_NOT_FOUND' }
+  /admin/members/{userId}/unhide:
+    post:
+      tags: [Moderation]
+      summary: 'Show a member hidden after reports again, whatever the count'
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note: { type: string, minLength: 5, maxLength: 1000 }
+      responses:
+        '200': { description: 'Shown again' }
+        '409': { description: 'NOT_HIDDEN' }
+  /admin/security/alerts:
+    get:
+      tags: [Security]
+      summary: 'Security alerts, newest first (100 at most)'
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string, enum: [open, acknowledged] } }
+      responses:
+        '200': { description: 'OK; each alert carries a one-sentence meaning' }
+  /admin/security/evaluate:
+    post:
+      tags: [Security]
+      summary: 'Check every alert rule now (the scheduler runs this every minute)'
+      security: [{ adminBearerAuth: [] }]
+      responses:
+        '200': { description: 'The alerts this check raised' }
+  /admin/security/alerts/{id}/acknowledge:
+    post:
+      tags: [Security]
+      summary: 'Acknowledge an open alert (audited)'
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: 'Acknowledged' }
+        '404': { description: 'ALERT_NOT_FOUND' }
+  /admin/operations/state:
+    get:
+      tags: [Operations]
+      summary: 'Current maintenance and minimum-version settings'
+      security: [{ adminBearerAuth: [] }]
+      responses:
+        '200': { description: 'OK' }
+  /admin/operations/flags:
+    get:
+      tags: [Operations]
+      summary: 'All feature flags'
+      security: [{ adminBearerAuth: [] }]
+      responses:
+        '200': { description: 'OK' }
+  /admin/operations/flags/{key}:
+    put:
+      tags: [Operations]
+      summary: 'Create or switch a feature flag (audited)'
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - { name: key, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 'The flag' }
+        '400': { description: 'VALIDATION_ERROR', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    delete:
+      tags: [Operations]
+      summary: 'Remove a feature flag (audited)'
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - { name: key, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 'Removed' }
+        '404': { description: 'FLAG_NOT_FOUND', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /admin/operations/maintenance:
+    put:
+      tags: [Operations]
+      summary: 'Switch maintenance mode on or off (audited)'
+      description: |
+        While on, every non-admin route answers 503 `MAINTENANCE` with `Retry-After: 60`. The admin API, `/app/config`, payment webhooks and health checks stay reachable.
+      security: [{ adminBearerAuth: [] }]
+      responses:
+        '200': { description: 'The new state' }
+        '400': { description: 'VALIDATION_ERROR', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /admin/operations/min-version:
+    put:
+      tags: [Operations]
+      summary: 'Set the oldest client version allowed per platform (audited)'
+      description: |
+        A client that sends `X-App-Platform` and `X-App-Version` below the minimum gets 426 `UPGRADE_REQUIRED`. A client that sends neither header is not blocked.
+      security: [{ adminBearerAuth: [] }]
+      responses:
+        '200': { description: 'The new minimums' }
+        '400': { description: 'VALIDATION_ERROR', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /admin/operations/support/tickets:
+    get:
+      tags: [Operations]
+      summary: 'The support queue (priority first, then longest waiting)'
+      security: [{ adminBearerAuth: [] }]
+      responses:
+        '200': { description: 'OK' }
+  /admin/operations/support/tickets/{id}:
+    get:
+      tags: [Operations]
+      summary: 'One ticket with its messages'
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: 'The ticket' }
+        '404': { description: 'TICKET_NOT_FOUND', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    patch:
+      tags: [Operations]
+      summary: 'Change status or assignee (audited)'
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: 'The ticket' }
+        '404': { description: 'TICKET_NOT_FOUND', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /admin/operations/support/tickets/{id}/replies:
+    post:
+      tags: [Operations]
+      summary: 'Reply to a member (audited; notifies the member)'
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '201': { description: '`{ status: pending, messageId }`' }
+        '404': { description: 'TICKET_NOT_FOUND', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { description: 'TICKET_CLOSED', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /admin/operations/taxonomy:
+    get:
+      tags: [Operations]
+      summary: 'All pick-list values including switched-off ones'
+      security: [{ adminBearerAuth: [] }]
+      responses:
+        '200': { description: 'OK' }
+    post:
+      tags: [Operations]
+      summary: 'Add a pick-list value (audited)'
+      security: [{ adminBearerAuth: [] }]
+      responses:
+        '201': { description: 'The value' }
+        '400': { description: 'VALIDATION_ERROR', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { description: 'TAXONOMY_EXISTS', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /admin/operations/taxonomy/{id}:
+    patch:
+      tags: [Operations]
+      summary: 'Change labels, order or switch a value off (audited; the value text itself is never edited)'
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: 'The value' }
+        '404': { description: 'TAXONOMY_NOT_FOUND', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /admin/operations/broadcasts:
+    post:
+      tags: [Operations]
+      summary: 'Announce to a segment (all, prime or free) as an in-app notice, push and email (audited)'
+      description: |
+        Returns 202 at once; delivery runs in batches and is idempotent per member. Announcements never use SMS.
+      security: [{ adminBearerAuth: [] }]
+      responses:
+        '202': { description: 'The broadcast (status queued)' }
+        '400': { description: 'VALIDATION_ERROR or BROADCAST_NO_RECIPIENTS', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    get:
+      tags: [Operations]
+      summary: 'Recent broadcasts'
+      security: [{ adminBearerAuth: [] }]
+      responses:
+        '200': { description: 'OK' }
+  /admin/operations/broadcasts/{id}:
+    get:
+      tags: [Operations]
+      summary: 'Delivery dashboard: status, counts, per-channel delivery states, how many read it'
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: 'The broadcast and its deliveries' }
+        '404': { description: 'BROADCAST_NOT_FOUND', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /discovery/advanced-search:
+    get:
+      tags: [Discovery]
+      summary: Search with the Prime filters (age range, height range, education, profession, language, verified, with photo)
+      description: |
+        Same hard filters and result cards as `/discovery/search`. Any Prime filter needs the
+        `discovery.advancedFilters` entitlement (free while billing is off); the basic filters do not.
+        A minimum larger than its maximum is a 400.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: maritalStatus, in: query, schema: { type: string, enum: [neverMarried, widower, awaitingDivorce, divorced] } }
+        - { name: religion, in: query, schema: { type: string } }
+        - { name: community, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+        - { name: city, in: query, schema: { type: string } }
+        - { name: diet, in: query, schema: { type: string, enum: [vegetarian, nonVegetarian, eggetarian] } }
+        - { name: ageMin, in: query, description: Prime filter, schema: { type: integer, minimum: 18, maximum: 80 } }
+        - { name: ageMax, in: query, description: Prime filter, schema: { type: integer, minimum: 18, maximum: 80 } }
+        - { name: heightMinCm, in: query, description: Prime filter, schema: { type: integer, minimum: 100, maximum: 250 } }
+        - { name: heightMaxCm, in: query, description: Prime filter, schema: { type: integer, minimum: 100, maximum: 250 } }
+        - { name: education, in: query, description: 'Prime filter; case-insensitive contains', schema: { type: string } }
+        - { name: profession, in: query, description: 'Prime filter; case-insensitive contains', schema: { type: string } }
+        - { name: language, in: query, description: 'Prime filter; a spoken language', schema: { type: string } }
+        - { name: verifiedOnly, in: query, description: Prime filter, schema: { type: boolean } }
+        - { name: withPhoto, in: query, description: Prime filter, schema: { type: boolean } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200': { description: A page of result cards with `nextCursor` }
+        '400': { description: VALIDATION_ERROR, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '403': { description: ENTITLEMENT_REQUIRED, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /discovery/viewers:
+    get:
+      tags: [Discovery]
+      summary: Who viewed my profile
+      description: |
+        Members with `discovery.whoViewed` get the viewers within their plan's `whoViewed.historyDays`
+        window (up to 100, one row per viewer, newest view first), filtered like every other list
+        (blocked, hidden and unapproved viewers never appear). Everyone else gets
+        `{ locked: true, days: 30, count }` and no names.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: '`{ locked: false, days, items }` or `{ locked: true, days, count }`' }
+  /discovery/saved-searches:
+    get:
+      tags: [Discovery]
+      summary: My saved searches, each with how many new matches appeared since I last ran it
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: '`{ items: [{ id, name, filters, createdAt, lastRunAt, newCount, newCountCapped }] }`' }
+        '403': { description: ENTITLEMENT_REQUIRED, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    post:
+      tags: [Discovery]
+      summary: Save a search (up to 10; names are unique per member, ignoring case)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201': { description: The saved search }
+        '400': { description: 'VALIDATION_ERROR or SAVED_SEARCH_EMPTY', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '403': { description: ENTITLEMENT_REQUIRED, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { description: 'SAVED_SEARCH_EXISTS or SAVED_SEARCH_LIMIT', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /discovery/saved-searches/{id}:
+    delete:
+      tags: [Discovery]
+      summary: Delete one of my saved searches
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Deleted }
+        '404': { description: SAVED_SEARCH_NOT_FOUND, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /discovery/saved-searches/{id}/results:
+    get:
+      tags: [Discovery]
+      summary: Run a saved search
+      description: The first page (no cursor) marks the search as looked at, so its new-match count restarts. `onlyNew=true` shows only what appeared since the previous run.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: onlyNew, in: query, schema: { type: boolean } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        '200': { description: A page of result cards with `nextCursor` }
+        '404': { description: SAVED_SEARCH_NOT_FOUND, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /biodata/preferences:
+    get:
+      tags: [Biodata]
+      summary: The caller's stored biodata choices (template, language, includeContact)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Defaults are classic, en and contact excluded }
+    put:
+      tags: [Biodata]
+      summary: Store biodata choices
+      description: Templates other than `classic` need the `biodata.templates` entitlement (free while billing is off).
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: The stored choices }
+        '400': { description: VALIDATION_ERROR, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '403': { description: ENTITLEMENT_REQUIRED, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /biodata/me/pdf:
+    get:
+      tags: [Biodata]
+      summary: The caller's biodata as a PDF (inline preview, or attachment with download=true)
+      description: |
+        Available only after the profile is approved. Same bytes for preview and download.
+        Contact details are excluded unless `includeContact=true`. Rate limited to 30 per hour.
+        Responses are `Cache-Control: private, no-store`.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: template, in: query, schema: { type: string, enum: [classic, modern, minimal] } }
+        - { name: language, in: query, schema: { type: string, enum: [en, hi, gu] } }
+        - { name: includeContact, in: query, schema: { type: boolean } }
+        - { name: download, in: query, schema: { type: boolean } }
+      responses:
+        '200': { description: PDF document, content: { application/pdf: { schema: { type: string, format: binary } } } }
+        '403': { description: 'BIODATA_NOT_AVAILABLE or ENTITLEMENT_REQUIRED', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '429': { description: RATE_LIMITED (Retry-After 3600), content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /biodata/share:
+    post:
+      tags: [Biodata]
+      summary: Create a signed share link valid for 7 days
+      description: The link needs no login and always renders the current approved data; it stops working if the profile is no longer approved.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201': { description: '{ token, expiresAt }' }
+        '403': { description: BIODATA_NOT_AVAILABLE, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /biodata/shared/{token}:
+    get:
+      tags: [Biodata]
+      summary: Open a shared biodata (public, token is the credential)
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: PDF document }
+        '404': { description: 'BIODATA_LINK_INVALID (tampered, expired or no longer approved)', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /admin/biodata/stats:
+    get:
+      tags: [Biodata]
+      summary: Generation volume, failure rate and p95 duration
+      security: [{ adminBearerAuth: [] }]
+      parameters:
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 365, default: 7 } }
+      responses:
+        '200': { description: '{ sinceDays, total, failed, failureRate, p95Ms }' }
+  /admin/billing/config:
+    get:
+      tags: [Admin billing]
+      summary: Billing switch and per-entitlement launch-mode configuration
+      security:
+        - adminBearerAuth: []
+      responses:
+        '200':
+          description: Configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingConfig'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+  /admin/billing/settings:
+    patch:
+      tags: [Admin billing]
+      summary: Turn billing on or off (audited as BILLING_SETTING_CHANGED)
+      security:
+        - adminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [billingEnabled]
+              additionalProperties: false
+              properties:
+                billingEnabled: { type: boolean }
+      responses:
+        '200':
+          description: The new configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingConfig'
+        '400':
+          description: '`VALIDATION_ERROR`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+  /admin/billing/entitlements/{key}:
+    patch:
+      tags: [Admin billing]
+      summary: Make one capability free or paid in launch mode (audited as ENTITLEMENT_CONFIG_CHANGED)
+      security:
+        - adminBearerAuth: []
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema: { type: string, example: contact.reveal }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [freeInLaunchMode]
+              additionalProperties: false
+              properties:
+                freeInLaunchMode: { type: boolean }
+      responses:
+        '200':
+          description: The new configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingConfig'
+        '400':
+          description: '`VALIDATION_ERROR`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          description: '`ENTITLEMENT_NOT_FOUND`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /push/config:
+    get:
+      tags: [Push]
+      summary: Whether Web Push is on and the VAPID public key to subscribe with
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Push configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, publicKey]
+                properties:
+                  enabled: { type: boolean }
+                  publicKey: { type: string, nullable: true, description: 65 byte P-256 key, base64url }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /devices:
+    post:
+      tags: [Devices]
+      summary: Register this native app install (and its push token) for the caller
+      description: |
+        Called by the Expo app after sign-in and whenever its push token changes. `deviceId` is a random
+        id the app creates once; registering the same id again updates it and moves it to the caller.
+        At most 10 active devices per member; the least recently seen is revoked past that. A push token
+        that another install still holds is cleared from that install. Delivery over FCM/APNs is not
+        switched on until the credentials exist.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceId, platform]
+              additionalProperties: false
+              properties:
+                deviceId: { type: string, minLength: 8, maxLength: 128, pattern: '^[A-Za-z0-9._-]+$' }
+                platform: { type: string, enum: [ios, android] }
+                pushToken: { type: string, nullable: true, minLength: 8, maxLength: 4096 }
+                appVersion: { type: string, maxLength: 32 }
+      responses:
+        '201':
+          description: Stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: { type: string, format: uuid }
+        '400':
+          description: '`VALIDATION_ERROR`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /devices/{deviceId}:
+    delete:
+      tags: [Devices]
+      summary: Sign this install out of push (revokes the caller's own device; someone else's is untouched)
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: deviceId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      responses:
+        '204':
+          description: Revoked (also when it was already gone)
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /push/subscriptions:
+    post:
+      tags: [Push]
+      summary: Register this browser's push subscription for the caller
+      description: |
+        The endpoint must be https on a known browser push service host
+        (FCM, Mozilla, Windows, Apple); anything else is refused so the API
+        never POSTs to arbitrary URLs. Re-subscribing an endpoint moves it to
+        the caller. At most 10 live subscriptions per member; the oldest is
+        revoked past that.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endpoint, keys]
+              additionalProperties: false
+              properties:
+                endpoint: { type: string, maxLength: 1024 }
+                keys:
+                  type: object
+                  required: [p256dh, auth]
+                  additionalProperties: false
+                  properties:
+                    p256dh: { type: string, pattern: '^[A-Za-z0-9_-]+$' }
+                    auth: { type: string, pattern: '^[A-Za-z0-9_-]+$' }
+      responses:
+        '201':
+          description: Stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: { type: string, format: uuid }
+        '400':
+          description: '`VALIDATION_ERROR` or `PUSH_ENDPOINT_NOT_ALLOWED`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: '`PUSH_UNAVAILABLE` (PUSH_PROVIDER=none)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    delete:
+      tags: [Push]
+      summary: Revoke the caller's own subscription for an endpoint (another member's is untouched)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endpoint]
+              additionalProperties: false
+              properties:
+                endpoint: { type: string, maxLength: 1024 }
+      responses:
+        '204':
+          description: Revoked (or nothing to revoke)
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /notifications/preferences:
+    get:
+      tags: [Notifications]
+      summary: The caller's per-event, per-channel notification preferences and quiet hours
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Preferences
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPreferences'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    put:
+      tags: [Notifications]
+      summary: Change the caller's notification preferences and quiet hours
+      description: |
+        Only the caller's own rows are read or written. Entries not sent keep
+        their value. Non-critical email due inside quiet hours is sent when they
+        end; in-app is never delayed.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                preferences:
+                  type: array
+                  maxItems: 200
+                  items:
+                    type: object
+                    required: [code, channel, enabled]
+                    additionalProperties: false
+                    properties:
+                      code: { $ref: '#/components/schemas/NotificationCode' }
+                      channel: { $ref: '#/components/schemas/NotificationChannel' }
+                      enabled: { type: boolean }
+                quietHours:
+                  $ref: '#/components/schemas/QuietHours'
+      responses:
+        '200':
+          description: The preferences after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPreferences'
+        '400':
+          description: |
+            VALIDATION_ERROR (unknown code or channel, a channel the code does
+            not have, bad quiet hours) or NOTIFICATION_MANDATORY (an attempt to
+            disable a mandatory event; details.codes names them).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /notifications/read-all:
+    post:
+      tags: [Notifications]
+      summary: Mark every notification read
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: How many were marked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated]
+                properties:
+                  updated: { type: integer, minimum: 0 }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /profiles/step-1:
     put:
       tags: [Profiles]
@@ -552,8 +1627,9 @@ paths:
       description: |
         The client uploads the bytes straight to object storage with `PUT` to
         `uploadUrl`, sending the returned `headers`; no file bytes pass through
-        this API. The URL expires in 10 minutes. For `kycId`, `documentType` and
-        `idNumber` are required; the number is stored encrypted. `kycPhoto`
+        this API. The URL expires in 10 minutes. For `kycId`, `documentType` is
+        required. `idNumber` is optional (the app no longer asks for it); when
+        sent it is format-checked and stored encrypted. `kycPhoto`
         accepts JPEG, PNG, WebP; `kycId` also accepts PDF; at most 10 MB
         (10485760 bytes) each.
       security:
@@ -784,11 +1860,22 @@ paths:
       description: |
         Returns a short-lived signed URL (10 minutes). Every call writes an
         `AdminAuditLog` row with action `VIEW_DOCUMENT`, the admin id, request
-        id, IP and user agent.
+        id, IP and user agent. SEC-17: once an admin has opened
+        ADMIN_ID_VIEWS_PER_HOUR documents (default 20) in the last hour, each
+        further view needs `reason` (kept in the audit row's notes), counts as
+        an `admin.bulk_id_view` security signal and raises an alert; without a
+        reason the answer is 400 `ID_VIEW_REASON_REQUIRED` with `details.limit`.
+        The stored file is first compared with the checksum recorded when the
+        upload was checked; if it changed the answer is 409 `KYC_FILE_CHANGED`
+        (the same check guards the review workspace).
       security:
         - adminBearerAuth: []
       parameters:
         - $ref: '#/components/parameters/UserId'
+        - name: reason
+          in: query
+          required: false
+          schema: { type: string, minLength: 5, maxLength: 300 }
       responses:
         '200':
           description: Signed URL
@@ -1709,6 +2796,933 @@ paths:
           $ref: '#/components/responses/ResetPasswordBadRequest'
         '503':
           $ref: '#/components/responses/PasswordResetUnavailable'
+  /billing/orders:
+    post:
+      tags: [Billing]
+      summary: Start a checkout for a plan price
+      description: |
+        The amount is always the server's price (tax split from `PlanPrices`);
+        the client sends only `planPriceId`. Re-opening checkout for the same
+        price within 30 minutes returns the same order. At most 5 orders per
+        member per hour (429 `RATE_LIMITED`). 403 `BILLING_DISABLED` while
+        `billing.enabled` is false; 404 `PRICE_NOT_FOUND` for an inactive or
+        unknown price; 503 `PAYMENTS_UNAVAILABLE` when the gateway is down.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [planPriceId]
+              additionalProperties: false
+              properties:
+                planPriceId: { type: string, format: uuid }
+      responses:
+        '201':
+          description: Order to hand to the checkout widget
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [orderId, provider, providerOrderId, checkoutKey, amountMinor, currency, planCode]
+                properties:
+                  orderId: { type: string, format: uuid }
+                  provider: { type: string, enum: [razorpay, fake] }
+                  providerOrderId: { type: string }
+                  checkoutKey: { type: string, description: Public key id only }
+                  amountMinor: { type: integer }
+                  currency: { type: string }
+                  planCode: { type: string }
+        '403': { description: BILLING_DISABLED, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '404': { description: PRICE_NOT_FOUND, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '429': { description: RATE_LIMITED, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '503': { description: PAYMENTS_UNAVAILABLE, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    get:
+      tags: [Billing]
+      summary: The caller's last 20 orders
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Orders, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        planCode: { type: string }
+                        status: { type: string, enum: [created, paid, failed, expired] }
+                        amountMinor: { type: integer }
+                        currency: { type: string }
+                        createdAt: { type: string, format: date-time }
+                        paidAt: { type: string, format: date-time, nullable: true }
+  /billing/verify:
+    post:
+      tags: [Billing]
+      summary: Confirm a checkout payment (the widget's callback)
+      description: |
+        Settles the caller's own order when the signature (HMAC-SHA256 of
+        `<providerOrderId>|<providerPaymentId>`) is valid. Idempotent: repeating
+        it, or arriving after the webhook, returns `alreadyApplied: true` and
+        never creates a second membership. A renewal of the same plan starts
+        where the running membership ends.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId, providerPaymentId, signature]
+              additionalProperties: false
+              properties:
+                orderId: { type: string, format: uuid }
+                providerPaymentId: { type: string }
+                signature: { type: string }
+      responses:
+        '200':
+          description: Paid and active
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [paid] }
+                  alreadyApplied: { type: boolean }
+                  membership:
+                    type: object
+                    properties:
+                      planCode: { type: string }
+                      startsAt: { type: string, format: date-time }
+                      endsAt: { type: string, format: date-time }
+        '400': { description: PAYMENT_SIGNATURE_INVALID or VALIDATION_ERROR, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '404': { description: ORDER_NOT_FOUND (also another member's order), content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /billing/webhooks/revenuecat:
+    post:
+      tags: [Billing]
+      summary: App Store / Google Play purchases (RevenueCat to server)
+      description: |
+        No member login; authenticated by the shared secret in `Authorization` (`REVENUECAT_WEBHOOK_SECRET`; 401
+        `WEBHOOK_SIGNATURE_INVALID` otherwise, 404 while the secret is not set). The phone app sets RevenueCat's app user id
+        to the member id, so a purchase belongs to the account and "restore purchases" is automatic. The store's product id
+        is matched to a plan price (`PlanPrices.provider` apple/google and `providerPriceId`). `INITIAL_PURCHASE`,
+        `RENEWAL`, `NON_RENEWING_PURCHASE`, `UNCANCELLATION` and `PRODUCT_CHANGE` create or extend a Membership with source
+        apple or google; `CANCELLATION` keeps access to the end of the period (a refund through the store ends it at once);
+        `EXPIRATION` ends it; `BILLING_ISSUE` puts it in grace. The event id makes redelivery a no-op (`duplicate`), an event
+        older than one already applied is `stale`, and a cancellation that arrives before its purchase is answered 503
+        `WEBHOOK_RETRY_LATER` so RevenueCat retries it. Unknown products or members are answered (`unknown_product`,
+        `unknown_user`) and logged, not retried.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [event]
+              properties:
+                event: { type: object, description: "RevenueCat event: id, type, app_user_id, product_id, store, original_transaction_id, purchased_at_ms, expiration_at_ms, event_timestamp_ms" }
+      responses:
+        '200':
+          description: Processed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  outcome: { type: string, enum: [activated, updated, cancelled, refunded, expired, grace, duplicate, stale, ignored, incomplete, unknown_user, unknown_product] }
+        '400': { description: Not a RevenueCat event, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '401': { description: WEBHOOK_SIGNATURE_INVALID, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '404': { description: Store purchases are not switched on }
+        '503': { description: WEBHOOK_RETRY_LATER, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /billing/webhooks/razorpay:
+    post:
+      tags: [Billing]
+      summary: Razorpay webhook (provider to server)
+      description: |
+        No member login; authenticated by `X-Razorpay-Signature`, HMAC-SHA256 of
+        the exact raw body with the webhook secret (401 `WEBHOOK_SIGNATURE_INVALID`
+        otherwise). `X-Razorpay-Event-Id` makes redelivery a no-op (`duplicate`).
+        The event record and its effects commit together. `payment.captured` and
+        `order.paid` settle the order only when the amount equals the order's
+        (otherwise `amount_mismatch`, nothing activated); `payment.failed` is
+        recorded and a later successful payment still activates. Other events
+        are acknowledged as `ignored`.
+      responses:
+        '200':
+          description: Processed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  outcome: { type: string, enum: [paid, already_paid, failed_recorded, duplicate, ignored, unknown_order, amount_mismatch] }
+        '400': { description: Body is not a JSON event, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '401': { description: WEBHOOK_SIGNATURE_INVALID, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /billing/invoices:
+    get:
+      tags: [Billing]
+      summary: The caller's invoices (newest first, up to 50)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Invoice summaries }
+  /billing/invoices/{id}:
+    get:
+      tags: [Billing]
+      summary: One of the caller's invoices
+      description: |
+        Issued once per paid order, numbered `INV/<financial year>/<6 digits>` without
+        gaps per Indian financial year. Base, tax and total are integers in minor units
+        (`baseMinor + taxMinor = amountMinor`). Seller details, the buyer's name, email
+        and optional GSTIN are frozen on the invoice at the time of payment.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: The invoice }
+        '404': { description: 'NOT_FOUND', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /billing/membership/cancel:
+    post:
+      tags: [Billing]
+      summary: Stop renewing; access continues until the end date
+      description: Idempotent. 404 `NO_ACTIVE_MEMBERSHIP` without a running paid plan.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: 'status cancelled and endsAt' }
+        '404': { description: 'NO_ACTIVE_MEMBERSHIP', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /admin/billing/plans:
+    get:
+      tags: [Billing]
+      summary: Every plan and price, active or not
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Plans and prices }
+  /admin/billing/plans/{code}:
+    patch:
+      tags: [Billing]
+      summary: Edit a plan (name, description, entitlements, limits, active, sort order)
+      description: Entitlement keys and limit keys are validated against the catalogue; the free plan cannot be switched off. Audited as `BILLING_PLAN_CHANGED`.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: code, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Updated plan }
+        '400': { description: 'VALIDATION_ERROR', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '404': { description: 'NOT_FOUND', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { description: 'PLAN_PROTECTED', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /admin/billing/plans/{code}/prices:
+    post:
+      tags: [Billing]
+      summary: Add a price to a plan (prices are never edited, only added or switched off)
+      description: Created inactive unless `isActive` is true. Audited as `BILLING_PRICE_CREATED`.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: code, in: path, required: true, schema: { type: string } }
+      responses:
+        '201': { description: The new price id }
+  /admin/billing/prices/{id}:
+    patch:
+      tags: [Billing]
+      summary: Switch a price on or off
+      description: Audited as `BILLING_PRICE_TOGGLED`.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Updated }
+  /admin/billing/seller:
+    get:
+      tags: [Billing]
+      summary: Seller details printed on invoices
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: legalName, address, state, gstin }
+    patch:
+      tags: [Billing]
+      summary: Set seller details (GSTIN validated). Audited as `BILLING_SELLER_CHANGED`.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Saved }
+  /admin/billing/members/{userId}:
+    get:
+      tags: [Billing]
+      summary: Support view of one member's orders (with refunded amount) and memberships
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Orders and memberships }
+  /admin/billing/grants:
+    post:
+      tags: [Billing]
+      summary: Grant a plan without payment (reason required)
+      description: Extends a running grant of the same plan. Audited as `BILLING_GRANT_CREATED`.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201': { description: The membership }
+        '404': { description: 'PLAN_NOT_FOUND or USER_NOT_FOUND', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /admin/billing/grants/{membershipId}/revoke:
+    post:
+      tags: [Billing]
+      summary: End a granted plan now (reason required)
+      description: Only `adminGrant` memberships; a paid plan ends through a refund (409 `NOT_A_GRANT`). Audited as `BILLING_GRANT_REVOKED`.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: membershipId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Revoked }
+        '409': { description: 'NOT_A_GRANT', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /admin/billing/refunds:
+    post:
+      tags: [Billing]
+      summary: Refund a paid order, fully or partly (reason required)
+      description: |
+        The amount defaults to what is left to refund and can never exceed what was paid,
+        counting refunds already issued or in flight (409 `REFUND_EXCEEDS_PAID`). The gateway
+        is called between two short transactions; if it fails nothing changes (502
+        `REFUND_FAILED`) and the admin can retry. A full refund revokes the plan at once, a
+        partial one does not. The member is notified and the invoice shows the refunded
+        amount. Audited as `PAYMENT_REFUNDED` / `PAYMENT_REFUND_FAILED`.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201': { description: 'refundId, amountMinor, currency, planRevoked' }
+        '409': { description: 'REFUND_EXCEEDS_PAID or ORDER_NOT_PAID', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '202': { description: 'REFUND_PENDING - the gateway did not answer in time; the refund stays pending and is settled by the gateway event. Do not retry.', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '502': { description: 'REFUND_FAILED', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /profiles/{profileRef}/horoscope/match:
+    get:
+      tags: [Horoscope]
+      summary: 'Guna Milan (Ashtakoot) between the caller and a visible profile. Bride is the female member, groom the male. Draft tables until the pandit signs them off'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: profileRef, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 'One of {enabled:false}, {missing:"yours"|"theirs"}, {locked:true} or {result:{kootas,total,band,doshas,confidence,notes,engineVersion}, disclaimer}. total is null while any koota is pending' }
+        '404': { description: 'PROFILE_NOT_FOUND' }
+  /billing/coupons/check:
+    post:
+      tags: [Billing]
+      summary: 'Quote a coupon against one plan price. The discount is computed on the server; the charge never drops below 1 rupee'
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [planPriceId, code], properties: { planPriceId: { type: string, format: uuid }, code: { type: string, maxLength: 30 } } }
+      responses:
+        '200': { description: '{code, listMinor, discountMinor, amountMinor}' }
+        '400': { description: 'COUPON_NOT_FOUND, COUPON_EXPIRED, COUPON_NOT_FOR_PLAN, COUPON_USED_UP, COUPON_ALREADY_USED' }
+  /admin/billing/coupons:
+    get:
+      tags: [Billing]
+      summary: 'All coupons with redemption counts (admin)'
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: '{items}' }, '403': { description: 'Not an admin' } }
+    post:
+      tags: [Billing]
+      summary: 'Create a coupon (percent up to 90, or a fixed amount); audited BILLING_COUPON_CREATED'
+      security: [{ bearerAuth: [] }]
+      responses: { '201': { description: 'The coupon' }, '400': { description: 'COUPON_INVALID or VALIDATION_ERROR' }, '409': { description: 'COUPON_EXISTS' } }
+  /admin/billing/coupons/{id}:
+    patch:
+      tags: [Billing]
+      summary: 'Switch a coupon on or off; audited BILLING_COUPON_TOGGLED'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: 'The coupon' }, '404': { description: 'COUPON_NOT_FOUND' } }
+  /referrals/me:
+    get:
+      tags: [Referrals]
+      summary: 'The member''s stable 8-character invite code and link, with link opens, joins and approved joins'
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: '{code, link, visits, joined, approved}' } }
+  /referrals/visits:
+    post:
+      tags: [Referrals]
+      summary: 'Public: count one invite-link open. Unknown codes are ignored; nothing about the visitor is stored'
+      security: []
+      responses: { '204': { description: 'Counted (or ignored)' } }
+  /admin/referrals/summary:
+    get:
+      tags: [Referrals]
+      summary: 'Totals and top referrers (admin)'
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: '{totals, topReferrers}' } }
+  /success-stories:
+    post:
+      tags: [Success stories]
+      summary: 'Submit a story with a member you matched with here (accepted interest). Waits for the partner''s consent'
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [partnerProfileRef, displayNames, story]
+              properties:
+                partnerProfileRef: { type: string, maxLength: 40 }
+                displayNames: { type: string, minLength: 3, maxLength: 80 }
+                story: { type: string, minLength: 30, maxLength: 2000 }
+                weddingMonth: { type: string, pattern: '^\d{4}-(0[1-9]|1[0-2])$' }
+                city: { type: string, maxLength: 80 }
+      responses:
+        '201': { description: '{id, status: awaitingPartner}' }
+        '400': { description: 'STORY_CONTACT_DETAILS, STORY_PARTNER_NOT_FOUND, STORY_NOT_A_MATCH or VALIDATION_ERROR' }
+        '409': { description: 'STORY_EXISTS' }
+  /success-stories/mine:
+    get:
+      tags: [Success stories]
+      summary: 'Stories the member submitted or is asked to consent to'
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: '{items}' } }
+  /success-stories/{id}/consent:
+    post:
+      tags: [Success stories]
+      summary: 'The partner agrees; the story goes to admin review'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{id, status: pendingReview}' }, '404': { description: 'STORY_NOT_FOUND' }, '409': { description: 'STORY_STATE_CHANGED' } }
+  /success-stories/{id}/decline:
+    post:
+      tags: [Success stories]
+      summary: 'The partner declines'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{id, status: declined}' }, '404': { description: 'STORY_NOT_FOUND' }, '409': { description: 'STORY_STATE_CHANGED' } }
+  /success-stories/{id}/withdraw:
+    post:
+      tags: [Success stories]
+      summary: 'Either partner withdraws; a published story comes down at once'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{id, status: withdrawn}' }, '404': { description: 'STORY_NOT_FOUND' }, '409': { description: 'STORY_STATE_CHANGED' } }
+  /public/success-stories:
+    get:
+      tags: [Success stories]
+      summary: 'Public: published stories, first names only. Stories of members who asked to delete their account are hidden'
+      security: []
+      responses: { '200': { description: '{items: [{id, displayNames, story, weddingMonth, city, publishedAt}]}' } }
+  /admin/success-stories:
+    get:
+      tags: [Success stories]
+      summary: 'Review queue by status (admin)'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: status, in: query, schema: { type: string, enum: [pendingReview, published, rejected, awaitingPartner, declined, withdrawn] } }]
+      responses: { '200': { description: '{items}' } }
+  /admin/success-stories/{id}/approve:
+    post:
+      tags: [Success stories]
+      summary: 'Publish; audited SUCCESS_STORY_PUBLISHED'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{id, status: published}' }, '409': { description: 'STORY_STATE_CHANGED' } }
+  /admin/success-stories/{id}/reject:
+    post:
+      tags: [Success stories]
+      summary: 'Reject with a reason the members see; audited SUCCESS_STORY_REJECTED'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, minLength: 5, maxLength: 300 } } } } } }
+      responses: { '200': { description: '{id, status: rejected}' }, '409': { description: 'STORY_STATE_CHANGED' } }
+  /account/ownership-transfer:
+    get:
+      tags: [Account]
+      summary: 'Who manages the profile and any handover in progress'
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: '{profileCreatedBy, pending}' } }
+    post:
+      tags: [Account]
+      summary: 'Start handing the profile to the member: their email and mobile, and the manager''s current password. A 6-digit code is emailed (returned outside production). Audited ownership_transfer_started'
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newEmail, countryCode, mobileNumber]
+              properties:
+                currentPassword: { type: string }
+                newEmail: { type: string, format: email }
+                countryCode: { type: string, pattern: '^\+\d{1,4}$' }
+                mobileNumber: { type: string, pattern: '^\d{10}$' }
+      responses:
+        '201': { description: '{transferId, expiresAt, sentTo, code?}' }
+        '401': { description: 'OWNERSHIP_PASSWORD_INCORRECT' }
+        '409': { description: 'OWNERSHIP_ALREADY_SELF or OWNERSHIP_CONTACT_TAKEN' }
+        '503': { description: 'OWNERSHIP_DELIVERY_FAILED' }
+    delete:
+      tags: [Account]
+      summary: 'Cancel the handover in progress'
+      security: [{ bearerAuth: [] }]
+      responses: { '204': { description: 'Cancelled' }, '404': { description: 'OWNERSHIP_NOT_PENDING' } }
+  /ownership-transfer/accept:
+    post:
+      tags: [Account]
+      summary: 'Public: the member enters the emailed code and a new password. Login details change, every session ends, the profile becomes self-managed. Five wrong codes lock the transfer; codes last 24 hours'
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [transferId, code, newPassword], properties: { transferId: { type: string, format: uuid }, code: { type: string }, newPassword: { type: string, minLength: 8, maxLength: 20 } } }
+      responses:
+        '200': { description: '{message, email}' }
+        '400': { description: 'OWNERSHIP_CODE_INVALID or VALIDATION_ERROR' }
+        '409': { description: 'OWNERSHIP_CONTACT_TAKEN' }
+        '410': { description: 'OWNERSHIP_EXPIRED' }
+        '429': { description: 'OWNERSHIP_LOCKED' }
+  /auth/login:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Sign in with email and password
+      description: |
+        `clientType: native` is sent by the phone app. It gets its own session (refresh token) and its tokens carry
+        `client: native`, so the website and the phone app stay signed in side by side and signing out of one leaves the
+        other. Left out (or `web`) is the website. Wrong passwords are throttled (429 `LOGIN_RATE_LIMITED`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              additionalProperties: false
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8, maxLength: 20 }
+                clientType: { type: string, enum: [web, native] }
+      responses:
+        '201': { description: 'The member and a token pair' }
+        '401': { description: 'Invalid email or password' }
+        '403': { description: 'Mobile not verified, or the account is blocked or rejected' }
+        '429': { description: 'LOGIN_RATE_LIMITED' }
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Exchange a refresh token for a new token pair (the old one stops working)
+      description: |
+        The refresh token says which client it was issued to; it is checked against that client's own session, so a
+        website token cannot refresh a phone session or the other way round. A token issued before a sign-out
+        everywhere, password change or similar is refused (401).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+                clientType: { type: string, enum: [web, native], description: 'Informational; the token itself decides.' }
+      responses:
+        '201': { description: 'A new token pair' }
+        '401': { description: 'Invalid, expired, replaced or revoked refresh token' }
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Sign out of the app this access token belongs to (the other app stays signed in)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201': { description: 'Logout successful' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/login/otp/status:
+    get:
+      tags: [Auth]
+      summary: 'Public: whether sign-in with a mobile code is offered (switch auth.mobileOtpLogin.enabled and an SMS sender)'
+      security: []
+      responses: { '200': { description: '{enabled}' } }
+  /auth/login/otp/request:
+    post:
+      tags: [Auth]
+      summary: 'Public: send a 6-digit sign-in code by SMS. Same answer for unknown numbers. 3 requests per number and 10 per IP in 15 minutes'
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [countryCode, mobileNumber], properties: { countryCode: { type: string }, mobileNumber: { type: string } } } } } }
+      responses:
+        '200': { description: '{message, expiresInMinutes, code?}' }
+        '404': { description: 'OTP_LOGIN_DISABLED' }
+        '429': { description: 'CODE_REQUEST_LIMIT' }
+        '503': { description: 'OTP_LOGIN_UNAVAILABLE or OTP_LOGIN_DELIVERY_FAILED' }
+  /auth/login/otp/verify:
+    post:
+      tags: [Auth]
+      summary: 'Public: sign in with the code. Codes last 10 minutes and die after 5 wrong tries'
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [countryCode, mobileNumber, code], properties: { countryCode: { type: string }, mobileNumber: { type: string }, code: { type: string }, clientType: { type: string, enum: [web, native] } } } } } }
+      responses: { '200': { description: 'Same body as password login' }, '400': { description: 'OTP_LOGIN_INVALID' }, '403': { description: 'Account blocked or rejected' }, '404': { description: 'OTP_LOGIN_DISABLED' } }
+  /auth/email/verification:
+    get:
+      tags: [Auth]
+      summary: 'The member''s email and whether it is verified'
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: '{email, verified}' } }
+    post:
+      tags: [Auth]
+      summary: 'Email a 6-digit verification code (returned outside production)'
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: '{sentTo, expiresInMinutes, code?}' }, '409': { description: 'EMAIL_ALREADY_VERIFIED' }, '429': { description: 'CODE_REQUEST_LIMIT' }, '503': { description: 'EMAIL_DELIVERY_FAILED' } }
+  /auth/email/verify:
+    post:
+      tags: [Auth]
+      summary: 'Enter the emailed code'
+      security: [{ bearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [code], properties: { code: { type: string } } } } } }
+      responses: { '200': { description: '{verified: true}' }, '400': { description: 'EMAIL_CODE_INVALID' } }
+  /experiments/me:
+    get:
+      tags: [Experiments]
+      summary: 'The member''s variant per surface (ranking, paywall) for experiments running now; assigned on first use'
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: '{assignments: {ranking?, paywall?}}' } }
+  /analytics/events:
+    post:
+      tags: [Experiments]
+      summary: 'Record one product event: app_open, paywall_viewed, checkout_started or recommendation_opened. Properties are cut to 8 short scalars'
+      security: [{ bearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, enum: [app_open, paywall_viewed, checkout_started, recommendation_opened] }, props: { type: object } } } } } }
+      responses: { '204': { description: 'Recorded (silently dropped past 120 an hour)' }, '400': { description: 'VALIDATION_ERROR' } }
+  /admin/experiments:
+    get:
+      tags: [Experiments]
+      summary: 'Experiments with per-variant results: members, opened, paywall, checkout, interest, paid and a z score against the control'
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: '{items}' } }
+    post:
+      tags: [Experiments]
+      summary: 'Create a draft. Variants must be ones the surface supports (ranking: random, newest, complete; paywall: control, longest_first)'
+      security: [{ bearerAuth: [] }]
+      responses: { '201': { description: '{id, status: draft}' }, '400': { description: 'EXPERIMENT_INVALID' }, '409': { description: 'EXPERIMENT_EXISTS' } }
+  /admin/experiments/{id}/start:
+    post:
+      tags: [Experiments]
+      summary: 'Start a draft. One running experiment per surface'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{id, status: running}' }, '409': { description: 'EXPERIMENT_STATE or EXPERIMENT_SURFACE_BUSY' } }
+  /admin/experiments/{id}/stop:
+    post:
+      tags: [Experiments]
+      summary: 'Stop a running experiment (it cannot be restarted)'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{id, status: stopped}' }, '409': { description: 'EXPERIMENT_STATE' } }
+  /admin/analytics/funnel:
+    get:
+      tags: [Experiments]
+      summary: 'Members who registered in the last N days (1-365) and how far they got'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: days, in: query, schema: { type: integer, minimum: 1, maximum: 365 } }]
+      responses: { '200': { description: '{days, registered, verified, submitted, approved, sentInterest, matched, paid}' } }
+  /admin/analytics/cohorts:
+    get:
+      tags: [Experiments]
+      summary: 'Weekly signup cohorts (1-26 weeks, IST): size, approved, paid, and app opens in weeks 1-4'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: weeks, in: query, schema: { type: integer, minimum: 1, maximum: 26 } }]
+      responses: { '200': { description: '{weeks, items}' } }
+  /elite/me:
+    get:
+      tags: [Elite]
+      summary: 'The member''s RM (first name) and upcoming meetings if they are a client, and introductions waiting for them. Off until elite.enabled'
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: '{client, introductions, meetings}' }, '404': { description: 'ELITE_DISABLED' } }
+  /elite/introductions/{id}/accept:
+    post:
+      tags: [Elite]
+      summary: 'Accept an introduction: the client first, then the candidate; when both accept they are connected (accepted interest)'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{id, status: awaitingCandidate|introduced}' }, '404': { description: 'ELITE_DISABLED or ELITE_INTRO_NOT_FOUND' }, '409': { description: 'ELITE_INTRO_STATE' } }
+  /elite/introductions/{id}/decline:
+    post:
+      tags: [Elite]
+      summary: 'Decline an introduction'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{id, status: declined}' }, '409': { description: 'ELITE_INTRO_STATE' } }
+  /admin/elite/clients:
+    get:
+      tags: [Elite]
+      summary: 'Elite clients (scope mine|all, optional status) with open introductions and the next meeting'
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: '{items}' } }
+    post:
+      tags: [Elite]
+      summary: 'Enrol an approved member by profile ID; the RM defaults to the caller. Audited ELITE_CLIENT_ENROLLED'
+      security: [{ bearerAuth: [] }]
+      responses: { '201': { description: '{userId, status, created}' }, '400': { description: 'ELITE_RM_INVALID' }, '404': { description: 'ELITE_MEMBER_NOT_FOUND' } }
+  /admin/elite/clients/{userId}:
+    get:
+      tags: [Elite]
+      summary: 'One client with introductions and meetings (including the RM''s private notes)'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: userId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{client, introductions, meetings}' }, '404': { description: 'ELITE_CLIENT_NOT_FOUND' } }
+    patch:
+      tags: [Elite]
+      summary: 'Pause, resume or end the service. Ending withdraws open introductions and cancels meetings. Audited ELITE_CLIENT_STATUS'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: userId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{userId, status}' }, '404': { description: 'ELITE_CLIENT_NOT_FOUND' } }
+  /admin/elite/clients/{userId}/introductions:
+    post:
+      tags: [Elite]
+      summary: 'Propose a curated introduction with a note both members read. Bride and groom only; no contact details; one open introduction per pair'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: userId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '201': { description: '{id, status: awaitingClient}' }, '400': { description: 'ELITE_NOT_SUITABLE or ELITE_CONTACT_DETAILS' }, '409': { description: 'ELITE_INTRO_EXISTS' } }
+  /admin/elite/clients/{userId}/meetings:
+    post:
+      tags: [Elite]
+      summary: 'Schedule a meeting (future only; phone, video or in person; agenda visible to the client)'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: userId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '201': { description: '{id, status: scheduled}' }, '400': { description: 'ELITE_MEETING_IN_PAST or ELITE_CONTACT_DETAILS' } }
+  /admin/elite/meetings/{id}:
+    patch:
+      tags: [Elite]
+      summary: 'Update a meeting''s status or the RM''s private notes'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{id, status, notes}' }, '404': { description: 'ELITE_MEETING_NOT_FOUND' } }
+  /video/status:
+    get:
+      tags: [Video]
+      summary: 'Whether calls are on, and the token provider (agora or dev)'
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: '{enabled, provider, ringSeconds}' } }
+  /video/calls:
+    get:
+      tags: [Video]
+      summary: 'The member''s recent calls (metadata only)'
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: '{items}' } }
+    post:
+      tags: [Video]
+      summary: 'Start a call in a conversation with a mutual match; the other person must accept. Returns the call and a room token'
+      security: [{ bearerAuth: [] }]
+      responses: { '201': { description: '{call, room}' }, '403': { description: 'CALL_NOT_ALLOWED' }, '404': { description: 'VIDEO_NOT_AVAILABLE or CONVERSATION_NOT_FOUND' }, '409': { description: 'CALL_IN_PROGRESS' } }
+  /video/calls/incoming:
+    get:
+      tags: [Video]
+      summary: 'Calls ringing for the member (the consent prompt)'
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: '{items}' } }
+  /video/calls/{id}:
+    get:
+      tags: [Video]
+      summary: 'One call'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: 'call' }, '404': { description: 'CALL_NOT_FOUND' } }
+  /video/calls/{id}/accept:
+    post:
+      tags: [Video]
+      summary: 'Accept a ringing call (no auto-answer); returns the call and a room token'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{call, room}' }, '403': { description: 'CALL_NOT_ALLOWED' }, '409': { description: 'CALL_NOT_RINGING or CALL_NOT_ACTIVE' } }
+  /video/calls/{id}/decline:
+    post:
+      tags: [Video]
+      summary: 'Decline a ringing call'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: 'call' }, '403': { description: 'CALL_NOT_ALLOWED' }, '409': { description: 'CALL_NOT_RINGING or CALL_NOT_ACTIVE' } }
+  /video/calls/{id}/cancel:
+    post:
+      tags: [Video]
+      summary: 'The caller cancels a ringing call'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: 'call' }, '403': { description: 'CALL_NOT_ALLOWED' }, '409': { description: 'CALL_NOT_RINGING or CALL_NOT_ACTIVE' } }
+  /video/calls/{id}/end:
+    post:
+      tags: [Video]
+      summary: 'End an active call (idempotent)'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: 'call' }, '403': { description: 'CALL_NOT_ALLOWED' }, '409': { description: 'CALL_NOT_RINGING or CALL_NOT_ACTIVE' } }
+  /video/calls/{id}/token:
+    post:
+      tags: [Video]
+      summary: 'A fresh short-lived room token while the call is live and the pair is still allowed'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: 'room token' }, '403': { description: 'CALL_NOT_ALLOWED' }, '409': { description: 'CALL_NOT_RINGING or CALL_NOT_ACTIVE' } }
+  /video/calls/{id}/report:
+    post:
+      tags: [Video]
+      summary: 'Report the other person during or after a call: ends the call and files a high-priority report with the call metadata'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '201': { description: '{reportId, callEnded}' } }
+  /events:
+    get:
+      tags: [Events]
+      summary: 'Upcoming live events and whether the member is registered (empty while events.enabled is off)'
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: '{enabled, items}' } }
+  /events/{id}/register:
+    post:
+      tags: [Events]
+      summary: 'Register for an event (opt-in, capped at the event capacity)'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{registered}' }, '403': { description: 'EVENT_NOT_ALLOWED' }, '409': { description: 'EVENT_FULL or EVENT_OVER' } }
+    delete:
+      tags: [Events]
+      summary: 'Withdraw from an event'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{registered:false}' } }
+  /events/{id}/gallery:
+    get:
+      tags: [Events]
+      summary: 'The moderated gallery: other registered, approved, unblocked members (profileRef, firstName, age, city only)'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{items}' } }
+  /events/{id}/token:
+    post:
+      tags: [Events]
+      summary: 'A room token, only from 10 minutes before the start until the end. Muted members get a listen-only token'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: 'room token' }, '409': { description: 'EVENT_NOT_OPEN' } }
+  /events/{id}/report:
+    post:
+      tags: [Events]
+      summary: 'Report another participant (high priority, with the event as context)'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '201': { description: '{reportId}' }, '404': { description: 'EVENT_PARTICIPANT_NOT_FOUND' } }
+  /admin/events:
+    get:
+      tags: [Events]
+      summary: 'All events with registration and report counts'
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: '{items}' } }
+    post:
+      tags: [Events]
+      summary: 'Create an event (capacity 2 to 20)'
+      security: [{ bearerAuth: [] }]
+      responses: { '201': { description: '{id}' }, '400': { description: 'EVENT_IN_PAST' } }
+  /admin/events/{id}:
+    get:
+      tags: [Events]
+      summary: 'An event with its participants and reports'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{event, participants, reports}' } }
+    patch:
+      tags: [Events]
+      summary: 'Edit or cancel an event'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{id}' }, '409': { description: 'EVENT_CAPACITY_TOO_LOW' } }
+  /admin/events/{id}/participants/{userId}/mute:
+    post:
+      tags: [Events]
+      summary: 'Mute (or unmute with muted:false) a participant: from the next token they can only listen'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }, { name: userId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{userId, action}' } }
+  /admin/events/{id}/participants/{userId}/remove:
+    post:
+      tags: [Events]
+      summary: 'Remove a participant; they cannot rejoin'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }, { name: userId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{userId, action}' } }
+  /admin/horoscope/chart-preview:
+    post:
+      tags: [Horoscope]
+      summary: 'Support tool: recompute a birth chart (Moon sign, star and pada, ascendant, whole-sign houses, Manglik by the chosen rule set) from birth details. Computes only; never changes a profile. Lahiri sidereal; the engine version is in the result'
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [date, timezone, latitude, longitude], properties: { date: { type: string }, time: { type: string }, timezone: { type: string }, latitude: { type: number }, longitude: { type: number }, style: { type: string, enum: [northIndian, southIndian] }, manglikRules: { type: string, enum: [lagna, lagnaMoon, lagnaMoonVenus] } } }
+      responses: { '200': { description: 'ChartResult' }, '400': { description: 'CHART_TIMEZONE_INVALID or CHART_DATE_INVALID' } }
+  /account/contact-change/revert:
+    post:
+      tags: [Account]
+      summary: 'SEC-36: the undo link sent to the old email when the login email or mobile changes (valid 72 h, single use). Restores the old details, signs everyone out and leaves no usable password; the owner then uses Forgot password. Public: the link is the credential'
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [token], properties: { token: { type: string } } }
+      responses: { '200': { description: '{message}' }, '400': { description: 'CONTACT_REVERT_INVALID' }, '409': { description: 'CONTACT_REVERT_TAKEN' }, '410': { description: 'CONTACT_REVERT_EXPIRED' } }
+  /admin/users/{member}/recover-contact:
+    post:
+      tags: [Account]
+      summary: 'SEC-36 support-assisted recovery: move a member (user ID or profile ID) to a new email/mobile after an identity check that is recorded (identityProof + proofNote). Signs everyone out, disables the password, audits for member and admin, and sends the old email a 72 h undo link'
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: member, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [newEmail, identityProof, proofNote], properties: { newEmail: { type: string, format: email }, countryCode: { type: string }, mobileNumber: { type: string }, identityProof: { type: string, enum: [kycDocument, videoCall, registeredMobileCall, inPerson] }, proofNote: { type: string, minLength: 10, maxLength: 500 } } }
+      responses: { '200': { description: '{userId, email, revertWindowHours}' }, '404': { description: 'MEMBER_NOT_FOUND' }, '409': { description: 'CONTACT_TAKEN' } }
+  /admin/login:
+    post:
+      tags: [Account]
+      summary: 'Admin sign-in. SEC-17: send deviceId (a random id the panel keeps per browser). With admin.newDeviceStepUp.enabled on, an unknown device (or, behind a trusted proxy, a new country) gets {stepUpRequired, challengeId, sentTo} instead of a token and a 6-digit code is emailed (valid 10 min, 5 tries)'
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [email, password], properties: { email: { type: string, format: email }, password: { type: string }, deviceId: { type: string, pattern: '^[A-Za-z0-9_-]{16,128}$' } } }
+      responses: { '201': { description: '{message, admin, accessToken} or {stepUpRequired: true, reason, challengeId, sentTo, expiresInMinutes}' }, '400': { description: 'ADMIN_DEVICE_REQUIRED (step-up on, no deviceId)' }, '401': { description: 'Invalid admin credentials' }, '503': { description: 'ADMIN_STEP_UP_DELIVERY_FAILED' } }
+  /admin/login/verify:
+    post:
+      tags: [Account]
+      summary: 'SEC-17 second step: the emailed code with the same deviceId; on success the device is trusted and a token is issued'
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [challengeId, code, deviceId], properties: { challengeId: { type: string, format: uuid }, code: { type: string }, deviceId: { type: string } } }
+      responses: { '201': { description: '{message, admin, accessToken}' }, '400': { description: 'ADMIN_STEP_UP_INVALID' }, '410': { description: 'ADMIN_STEP_UP_EXPIRED' }, '429': { description: 'ADMIN_STEP_UP_LOCKED' } }
+x-realtime:
+  description: >-
+    Socket.io chat transport (not described by paths). Connect to the API origin with
+    path `/api/v1/socket.io`, transport websocket, `auth: { token: <access token> }`.
+    The same session-version rule as REST applies; a bad or revoked token gets `auth:error` and a
+    disconnect, and the socket also ends when the access token expires. Sockets are an optimisation:
+    every event is the result of a REST-equivalent action, and a client that missed events catches
+    up with `GET /chat/conversations/{id}/messages?after=<lastMessageId>` (exactly once, in order).
+  clientToServer:
+    message:send: 'payload {conversationId, clientMessageId (uuid), content, confirmContact?}; ack {ok:true, message, replayed} after the row is committed, or {ok:false, code, message, details, retryAfter?}'
+    message:read: 'payload {conversationId, upToMessageId?}; ack {ok:true, updated}'
+    typing:start: 'payload {conversationId}; relayed to the other participant at most once per 3 s, never stored'
+    typing:stop: 'payload {conversationId}'
+    presence:get: 'payload {conversationId}; ack {ok:true, online}'
+  serverToClient:
+    message:new: '{conversationId, senderId, message} message.mine and clientMessageId are per recipient'
+    message:read: '{conversationId, readerId, readAt}'
+    message:deleted: '{conversationId, senderId, messageId}'
+    conversation:status: '{conversationId, status: active|frozen|closed}'
+    typing: '{conversationId, typing}'
+    presence: '{conversationId, online}  only online/offline, only to active conversation partners, never lastSeen'
+    auth:error: '{code, message}'
 components:
   securitySchemes:
     bearerAuth:
@@ -2644,7 +4658,7 @@ components:
           description: Required when purpose is kycId
         idNumber:
           type: string
-          description: Required when purpose is kycId; 4 to 32 letters, digits, spaces or hyphens
+          description: Optional; when sent, 4 to 32 letters, digits, spaces or hyphens
     KycUploadTicket:
       type: object
       required: [mediaId, uploadUrl, method, headers, expiresAt]
@@ -2715,9 +4729,142 @@ components:
           description: Must contain current terms, privacy and id_processing consents
           items:
             $ref: '#/components/schemas/ConsentInput'
+    Notification:
+      type: object
+      required: [id, code, type, title, body, url, data, isRead, readAt, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        code:
+          $ref: '#/components/schemas/NotificationCode'
+        type:
+          type: [string, 'null']
+          description: Phase 1 kind; null for codes it cannot name. Prefer `code`.
+          enum: [interestReceived, interestAccepted, profileApproved, newMessage, profileViewed, profileUpdated, null]
+        title: { type: string }
+        body: { type: string }
+        url:
+          type: [string, 'null']
+          description: Deep link, an /app/... path (the same value as data.url).
+        data:
+          type: [object, 'null']
+          description: |
+            Template values and `url`. Never contact details, ID numbers,
+            document data or profile field values. For profile.updated,
+            `{ url, profileRef, fields, changed }`: the changed field names only.
+    NotificationCode:
+      type: string
+      description: Event catalogue code (spec/06 section 6.2).
+      enum: [account.otp, account.welcome, profile.submitted, profile.approved, profile.needs_changes, profile.rejected, verification.failed, interest.received, interest.accepted, interest.declined, interest.expiring, match.mutual, message.new, contact.revealed, profile.viewed, shortlist.updated, membership.expiring, membership.renewed, payment.failed, report.outcome, security.new_device, account.deletion_scheduled, system.broadcast, profile.updated]
+    NotificationChannel:
+      type: string
+      enum: [in_app, email, push, sms]
+    QuietHours:
+      type: object
+      required: [start, end, timeZone]
+      additionalProperties: false
+      properties:
+        start: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', example: '22:00' }
+        end: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', example: '08:00' }
+        timeZone: { type: string, example: Asia/Kolkata, description: IANA time zone }
+    EntitlementKey:
+      type: string
+      enum: [interest.note, chat.start, contact.reveal, discovery.whoViewed, discovery.advancedFilters, discovery.savedSearches, discovery.boost, biodata.templates, horoscope.full, video.call, events.live, assisted.rm, support.priority]
+    EntitlementResolution:
+      type: object
+      required: [billingEnabled, plan, membership, entitlements, limits]
+      properties:
+        billingEnabled: { type: boolean }
+        plan:
+          type: object
+          required: [code, name]
+          properties:
+            code: { type: string, example: free }
+            name: { type: object, additionalProperties: { type: string } }
+        membership:
+          nullable: true
+          type: object
+          required: [status, planCode, endsAt, autoRenew]
+          properties:
+            status: { type: string, enum: [active, grace, cancelled] }
+            planCode: { type: string }
+            endsAt: { type: string, format: date-time }
+            autoRenew: { type: boolean }
+        entitlements:
+          type: object
+          description: One boolean per EntitlementKey.
+          additionalProperties: { type: boolean }
+        limits:
+          type: object
+          description: '`recommendations.daily`, `shortlist.maxProfiles`, `whoViewed.historyDays`; null means unlimited.'
+          additionalProperties: { type: integer, nullable: true }
+    PlanCatalogue:
+      type: object
+      required: [billingEnabled, plans]
+      properties:
+        billingEnabled: { type: boolean }
+        plans:
+          type: array
+          items:
+            type: object
+            required: [code, name, description, entitlements, limits, prices]
+            properties:
+              code: { type: string }
+              name: { type: object, additionalProperties: { type: string } }
+              description: { type: object, additionalProperties: { type: string } }
+              entitlements: { type: array, items: { $ref: '#/components/schemas/EntitlementKey' } }
+              limits: { type: object, additionalProperties: { type: integer, nullable: true } }
+              prices:
+                type: array
+                items:
+                  type: object
+                  required: [id, currency, amountMinor, interval, durationDays, taxIncluded, taxRate]
+                  properties:
+                    id: { type: string, format: uuid }
+                    currency: { type: string, example: INR }
+                    amountMinor: { type: integer, description: Paise; never a float }
+                    interval: { type: string, enum: [month, quarter, halfYear, year] }
+                    durationDays: { type: integer }
+                    taxIncluded: { type: boolean }
+                    taxRate: { type: number }
+    BillingConfig:
+      type: object
+      required: [billingEnabled, entitlements]
+      properties:
+        billingEnabled: { type: boolean }
+        entitlements:
+          type: array
+          items:
+            type: object
+            required: [key, description, freeInLaunchMode]
+            properties:
+              key: { $ref: '#/components/schemas/EntitlementKey' }
+              description: { type: string }
+              freeInLaunchMode: { type: boolean }
+    NotificationPreferences:
+      type: object
+      required: [preferences, quietHours]
+      properties:
+        preferences:
+          type: array
+          description: Every code and channel of the catalogue; enabled is the saved choice or the default (true).
+          items:
+            type: object
+            required: [code, channel, enabled, mandatory]
+            properties:
+              code: { $ref: '#/components/schemas/NotificationCode' }
+              channel: { $ref: '#/components/schemas/NotificationChannel' }
+              enabled: { type: boolean }
+              mandatory:
+                type: boolean
+                description: Security and transactional events; always enabled, cannot be turned off.
+        quietHours:
+          $ref: '#/components/schemas/QuietHours'
+        isRead: { type: boolean }
+        readAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
     RegisterResponse:
       type: object
-      required: [message, userId, mobile, otpToken, otpExpiresAt]
+      required: [message, userId, mobile, otpSentTo, otpToken, otpExpiresAt]
       properties:
         message:
           type: string
@@ -2731,6 +4878,9 @@ components:
         otpExpiresAt:
           type: string
           format: date-time
+        otpSentTo:
+          type: string
+          description: The masked email the code was sent to, e.g. a***@example.com
         otpCode:
           type: string
           description: Only present outside production

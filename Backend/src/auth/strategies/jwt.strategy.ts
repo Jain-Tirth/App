@@ -23,13 +23,18 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
   async validate(payload: AuthTokenPayload): Promise<AuthenticatedUser> {
     const result = await this.db.query(
-      `SELECT "sessionVersion", "deletionScheduledPurgeAt"
+      `SELECT "sessionVersion", "deletionScheduledPurgeAt", "accountStatus"
        FROM "Users" WHERE "id" = $1`,
       [payload.sub],
     );
     const member = result.rows[0];
 
-    if (!member || member.sessionVersion !== (payload.sv ?? 0)) {
+    // The registration OTP token is signed with the same secret but has no role: it must never act as an access token.
+    if (!payload.role) {
+      throw new UnauthorizedException('Your session has ended. Log in again.');
+    }
+
+    if (!member || member.sessionVersion !== (payload.sv ?? 0) || member.accountStatus === 'blocked') {
       throw new UnauthorizedException('Your session has ended. Log in again.');
     }
 

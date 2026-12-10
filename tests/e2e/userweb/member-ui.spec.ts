@@ -25,6 +25,21 @@ async function openWizard(page: Page, m: Member) {
   await expect(page.getByTestId('wizard-dob')).toBeVisible();
 }
 
+/**
+ * A date of birth that fails the client-side age gate keeps Save disabled and
+ * sends no request; the server's own AGE_BELOW_MINIMUM answer is covered by
+ * age-gate.api.mjs and the backend unit tests.
+ */
+async function expectStep1Blocked(page: Page) {
+  let puts = 0;
+  page.on('request', (r) => {
+    if (r.url().endsWith('/profiles/step-1') && r.method() === 'PUT') puts += 1;
+  });
+  await expect(page.getByTestId('wizard-save')).toBeDisabled();
+  await page.waitForTimeout(500);
+  expect(puts).toBe(0);
+}
+
 async function saveStep1AndCapture(page: Page) {
   const resp = page.waitForResponse((r) => r.url().endsWith('/profiles/step-1') && r.request().method() === 'PUT');
   await page.getByTestId('wizard-save').click();
@@ -50,39 +65,33 @@ const mobileNo = () => `9${uniq()}`.slice(0, 10).padEnd(10, '1');
 
 // ------------------------------------------------------------------ AC3: seven real server errors
 test.describe('AC3 real server errors shown as friendly text', () => {
-  test('AC3-1 underage male DOB (server AGE_BELOW_MINIMUM)', async ({ page }) => {
+  test('AC3-1 underage male DOB: Save disabled, inline minimum-age message', async ({ page }) => {
     const m = await newMember();
     await openWizard(page, m);
     await page.getByTestId('wizard-gender-male').click();
     await page.getByTestId('wizard-dob').fill(isoYearsAgo(19));
-    const res = await saveStep1AndCapture(page);
-    expect(res.status).toBe(400);
-    expect(res.body.code).toBe('AGE_BELOW_MINIMUM');
+    await expectStep1Blocked(page);
     const text = await friendlyText(page.getByTestId('field-error-dateOfBirth'));
     expect(text).toMatch(/21/);
     await shot(page, 'ac3-1-underage-male');
   });
 
-  test('AC3-2 underage female DOB (server AGE_BELOW_MINIMUM)', async ({ page }) => {
+  test('AC3-2 underage female DOB: Save disabled, inline minimum-age message', async ({ page }) => {
     const m = await newMember({ gender: 'female' });
     await openWizard(page, m);
     await page.getByTestId('wizard-gender-female').click();
     await page.getByTestId('wizard-dob').fill(isoYearsAgo(16));
-    const res = await saveStep1AndCapture(page);
-    expect(res.status).toBe(400);
-    expect(res.body.code).toBe('AGE_BELOW_MINIMUM');
+    await expectStep1Blocked(page);
     const text = await friendlyText(page.getByTestId('field-error-dateOfBirth'));
     expect(text).toMatch(/18/);
     await shot(page, 'ac3-2-underage-female');
   });
 
-  test('AC3-3 future DOB (server answer)', async ({ page }) => {
+  test('AC3-3 future DOB: Save disabled, inline date message', async ({ page }) => {
     const m = await newMember();
     await openWizard(page, m);
     await page.getByTestId('wizard-dob').fill(isoYearsAhead(1));
-    const res = await saveStep1AndCapture(page);
-    expect(res.status).toBe(400);
-    test.info().annotations.push({ type: 'server-code', description: String(res.body.code) });
+    await expectStep1Blocked(page);
     const text = await friendlyText(page.getByTestId('field-error-dateOfBirth'));
     expect(text).toMatch(/date of birth/i);
     await shot(page, 'ac3-3-future-dob');
@@ -375,13 +384,12 @@ test.describe('AC9 KYC upload and status', () => {
     await page.getByTestId('kyc-photo-input').setInputFiles({ name: 'p.jpg', mimeType: 'image/jpeg', buffer: jpegBytes(3000) });
     await page.getByTestId('kyc-photo-upload').click();
     await expect(page.getByTestId('kyc-status')).toHaveAttribute('data-status', 'documentUploaded');
-    // ID without type/number: inline field errors, no request
+    // ID without a document type: Upload disabled with a hint; there is no ID number field any more
     await page.getByTestId('kyc-id-input').setInputFiles({ name: 'id.pdf', mimeType: 'application/pdf', buffer: Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(2000, 0x20)]) });
-    await page.getByTestId('kyc-id-upload').click();
-    await friendlyText(page.getByTestId('field-error-documentType'));
-    await friendlyText(page.getByTestId('field-error-idNumber'));
+    await expect(page.getByTestId('kyc-id-upload')).toBeDisabled();
+    await expect(page.getByTestId('kyc-id-needs-type')).toBeVisible();
+    await expect(page.getByTestId('kyc-id-number')).toHaveCount(0);
     await page.getByTestId('kyc-document-type').selectOption('pan');
-    await page.getByTestId('kyc-id-number').fill('ABCDE1234F');
     await page.getByTestId('kyc-id-upload').click();
     await expect(page).toHaveURL(/\/pending$/);
     await shot(page, 'ac9-mocked-pending');
@@ -397,7 +405,7 @@ test.describe('AC9 KYC upload and status', () => {
     await seedSubmittedKyc(m.userId);
     await page.goto('/kyc');
     await expect(page.getByTestId('kyc-status')).toHaveAttribute('data-status', 'needsReview');
-    await expect(page.getByTestId('kyc-id-last4')).toContainText('234F');
+    await expect(page.getByTestId('kyc-id-last4')).toHaveCount(0); // the ID number is no longer shown
     await expect(page.getByTestId('kyc-thumb-kycPhoto')).toBeVisible();
     await expect(page.getByTestId('kyc-thumb-kycId')).toBeVisible();
     await expect(page.getByTestId('kyc-restart')).toHaveCount(0);

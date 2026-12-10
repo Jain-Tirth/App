@@ -84,7 +84,7 @@ describe('Admin review (HTTP contract)', () => {
         {
           // The admin strategy reads the account's session version (story 11).
           provide: DatabaseService,
-          useValue: { query: async () => ({ rows: [{ sessionVersion: 0 }] }) },
+          useValue: { query: async () => ({ rows: [{ sessionVersion: 0, role: 'admin' }] }) },
         },
         { provide: APP_FILTER, useClass: ApiExceptionFilter },
         { provide: REVIEW_REPOSITORY, useValue: repo },

@@ -5,7 +5,7 @@
  * plus the seeded KYC case from tests/e2e/userweb/support.ts. Viewport 360 x 780 unless stated.
  *
  * MOCKED / BYPASSING cases (everything else is a real server answer, nothing is mocked):
- *  - AC2-notapproved: GET /profiles/matches is answered by page.route with a crafted 403 PROFILE_NOT_APPROVED
+ *  - AC2-notapproved: GET /discovery/recommendations (the first discovery call /app makes) is answered by page.route with a crafted 403 PROFILE_NOT_APPROVED
  *    (the real server only returns it when the status changed; the route handler flips the real DB status first).
  *  - AC5-mocked-list: POST /profiles/submit is answered by page.route with a crafted 409 SUBMISSION_INCOMPLETE
  *    listing step-2, consent and an unknown item (the real server only produces kycPhoto/kycId for a seeded member).
@@ -172,7 +172,7 @@ test.describe('AC2 direct navigation', () => {
   });
   test('AC2-notapproved PROFILE_NOT_APPROVED refreshes the profile and redirects (mocked 403, real status flip)', async ({ page }) => {
     const m = await memberAt('approved');
-    await page.route('**/profiles/matches', async (route) => {
+    await page.route('**/discovery/recommendations', async (route) => {
       // the real status moves first, then the crafted answer arrives, as it would in a stale tab
       await db((c) => c.query(`update "Users" set "profileReviewStatus"='submitted' where id=$1`, [m.userId]));
       await route.fulfill({

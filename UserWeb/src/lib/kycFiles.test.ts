@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fileProblemCode, fileProblemMessage, isValidIdNumber, MAX_FILE_BYTES } from './kycFiles';
+import { fileProblemCode, fileProblemMessage, MAX_FILE_BYTES } from './kycFiles';
 
 describe('fileProblemCode', () => {
   it('accepts JPEG, PNG and WebP for photos and ids, and PDF for ids only', () => {
@@ -36,15 +36,5 @@ describe('fileProblemCode', () => {
       /too large/i,
     );
     expect(fileProblemMessage('kycId', { type: 'image/png', size: 5 })).toBeNull();
-  });
-});
-
-describe('isValidIdNumber', () => {
-  it.each(['1234', 'ABCDE 1234-F', 'a'.repeat(32)])('accepts %s', (value) => {
-    expect(isValidIdNumber(value)).toBe(true);
-  });
-
-  it.each(['123', '', 'a'.repeat(33), 'AB_1234', 'ABCD#1234'])('rejects %s', (value) => {
-    expect(isValidIdNumber(value)).toBe(false);
   });
 });

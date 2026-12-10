@@ -1,0 +1,8 @@
+# Security contact for this service (RFC 9116).
+# PRE-LAUNCH PLACEHOLDERS: the ".invalid" values below must be replaced with the real security mailbox and
+# the real public address of the policy before launch. `npm run launch:check` in Backend fails while they remain.
+Contact: mailto:security-contact-not-set@example.invalid
+Expires: 2027-06-01T00:00:00.000Z
+Preferred-Languages: en, hi, gu
+Policy: https://policy-address-not-set.example.invalid/security-policy
+Canonical: https://policy-address-not-set.example.invalid/.well-known/security.txt

@@ -10,8 +10,9 @@ export const KYC_REPOSITORY = Symbol('KYC_REPOSITORY');
 
 export interface IdDetails {
   documentType: KycDocumentType;
-  idNumberEncrypted: string;
-  idNumberLast4: string;
+  /** Null when the member did not give an ID number (the app no longer asks for one). */
+  idNumberEncrypted: string | null;
+  idNumberLast4: string | null;
 }
 
 export interface NewPendingMedia {

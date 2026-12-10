@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { api } from '../api';
+import { AdminApiError, api } from '../api';
+import { FormAlert } from '../components/FormAlert';
+import { OPS_ERROR_MESSAGES, describeOpsError } from '../errors/messages';
 import {
   CHANGES_REASON_CODES,
   REASON_CODES,
@@ -40,6 +42,25 @@ export function ReviewPage({ token }: ReviewPageProps) {
   const [error, setError] = useState('');
   const [reopenOpen, setReopenOpen] = useState(false);
   const [reopened, setReopened] = useState(false);
+  // SEC-17: past the hourly ID-view limit the document opens only with a reason.
+  const [idNeedsReason, setIdNeedsReason] = useState(false);
+  const [idReason, setIdReason] = useState('');
+  const [idError, setIdError] = useState('');
+  const [idBusy, setIdBusy] = useState(false);
+
+  async function openWithReason() {
+    if (idBusy) return;
+    setIdBusy(true);
+    setIdError('');
+    try {
+      setIdDocument(await api.openIdDocument(token, userId, idReason.trim()));
+      setIdNeedsReason(false);
+    } catch (caught) {
+      setIdError(describeOpsError(caught));
+    } finally {
+      setIdBusy(false);
+    }
+  }
 
   const loadQueue = useCallback(async () => {
     try {
@@ -62,6 +83,9 @@ export function ReviewPage({ token }: ReviewPageProps) {
     setSections([]);
     setReopenOpen(false);
     setReopened(false);
+    setIdNeedsReason(false);
+    setIdReason('');
+    setIdError('');
 
     if (!userId) {
       return;
@@ -72,17 +96,21 @@ export function ReviewPage({ token }: ReviewPageProps) {
     async function load() {
       try {
         const loaded = await api.getWorkspace(token, userId);
-        // Opening the workspace is an ID view, so the audited endpoint is called.
-        const document = await api.openIdDocument(token, userId);
-
-        if (!cancelled) {
-          setWorkspace(loaded);
-          setIdDocument(document);
-        }
+        if (!cancelled) setWorkspace(loaded);
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : 'Failed to load the submission');
         }
+        return;
+      }
+      // Opening the workspace is an ID view, so the audited endpoint is called. A refusal leaves the rest usable.
+      try {
+        const document = await api.openIdDocument(token, userId);
+        if (!cancelled) setIdDocument(document);
+      } catch (caught) {
+        if (cancelled) return;
+        if (caught instanceof AdminApiError && caught.code === 'ID_VIEW_REASON_REQUIRED') setIdNeedsReason(true);
+        else setIdError(describeOpsError(caught));
       }
     }
 
@@ -179,7 +207,7 @@ export function ReviewPage({ token }: ReviewPageProps) {
             </CardHeader>
             <CardContent className="space-y-2 pt-4">
               {queue.length === 0 ? (
-                <p className="text-xs italic text-neutral-500">Nothing is awaiting review.</p>
+                <p className="text-xs italic text-neutral-400">Nothing is awaiting review.</p>
               ) : (
                 queue.map((item) => (
                   <button
@@ -194,7 +222,7 @@ export function ReviewPage({ token }: ReviewPageProps) {
                     }`}
                   >
                     <div className="font-medium text-white">{item.name}</div>
-                    <div className="mt-0.5 font-mono text-neutral-500">
+                    <div className="mt-0.5 font-mono text-neutral-400">
                       {item.profileUid ?? 'No UID'} · {new Date(item.submittedAt).toLocaleString()}
                     </div>
                     <div className="mt-2">
@@ -244,23 +272,26 @@ export function ReviewPage({ token }: ReviewPageProps) {
                   ) : null}
                   <dl className="grid gap-3 text-xs sm:grid-cols-4">
                     <div>
-                      <dt className="text-neutral-500">Date of birth</dt>
+                      <dt className="text-neutral-400">Date of birth</dt>
                       <dd data-testid="dob">{workspace.dateOfBirth ?? '—'}</dd>
                     </div>
                     <div>
-                      <dt className="text-neutral-500">Age</dt>
+                      <dt className="text-neutral-400">Age</dt>
                       <dd data-testid="age">{workspace.age ?? '—'}</dd>
                     </div>
                     <div>
-                      <dt className="text-neutral-500">Document type</dt>
+                      <dt className="text-neutral-400">Document type</dt>
                       <dd>{workspace.documentType ?? '—'}</dd>
                     </div>
-                    <div>
-                      <dt className="text-neutral-500">ID number</dt>
-                      <dd className="font-mono" data-testid="masked-id">
-                        {workspace.idNumberMasked ?? '—'}
-                      </dd>
-                    </div>
+                    {/* Members are no longer asked for the number; older cases may still carry one. */}
+                    {workspace.idNumberMasked ? (
+                      <div>
+                        <dt className="text-neutral-400">ID number</dt>
+                        <dd className="font-mono" data-testid="masked-id">
+                          {workspace.idNumberMasked}
+                        </dd>
+                      </div>
+                    ) : null}
                   </dl>
                 </CardContent>
               </Card>
@@ -302,6 +333,27 @@ export function ReviewPage({ token }: ReviewPageProps) {
                         alt={`ID document submitted by ${workspace.name}`}
                         className="max-h-96 w-full rounded-md object-contain"
                       />
+                    ) : idNeedsReason ? (
+                      <form
+                        className="space-y-3"
+                        data-testid="id-reason-form"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void openWithReason();
+                        }}
+                      >
+                        <p className="text-sm text-neutral-300">{OPS_ERROR_MESSAGES.ID_VIEW_REASON_REQUIRED} It is kept in the audit log.</p>
+                        <label className="block space-y-1.5 text-sm text-neutral-300">
+                          Reason
+                          <Textarea data-testid="id-reason" value={idReason} maxLength={300} rows={2} onChange={(event) => setIdReason(event.target.value)} />
+                        </label>
+                        <FormAlert text={idError || null} testId="id-reason-error" />
+                        <Button type="submit" size="sm" data-testid="id-reason-open" disabled={idBusy || idReason.trim().length < 5}>
+                          Open ID document
+                        </Button>
+                      </form>
+                    ) : idError ? (
+                      <FormAlert text={idError} testId="id-document-error" />
                     ) : null}
                   </CardContent>
                 </Card>
@@ -402,11 +454,11 @@ export function ReviewPage({ token }: ReviewPageProps) {
             </div>
           ) : userId ? (
             <div className="flex flex-col items-center justify-center py-24 text-center">
-              <Clock className="h-8 w-8 animate-spin text-neutral-500" />
+              <Clock className="h-8 w-8 animate-spin text-neutral-400" />
               <p className="mt-4 text-sm text-neutral-400">Loading submission...</p>
             </div>
           ) : (
-            <div className="flex items-center justify-center py-24 text-sm text-neutral-500">
+            <div className="flex items-center justify-center py-24 text-sm text-neutral-400">
               Select a submission from the queue.
             </div>
           )}

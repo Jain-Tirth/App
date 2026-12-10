@@ -1,5 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { DatabaseService } from '../../database/database.service';
+import { notificationEvents } from '../../notifications/notification-events';
+import {
+  NotificationsService,
+  type NotificationEmitter,
+} from '../../notifications/notifications.service';
 import type {
   ProfileAccountStatus,
   ProfileReviewStatus,
@@ -42,6 +47,7 @@ interface MediaDbRow {
   purpose: 'kycPhoto' | 'kycId';
   storageKey: string;
   contentType: string;
+  checksum: string | null;
   attachedAt: Date | string;
 }
 
@@ -51,9 +57,20 @@ const PROCEDURE_BY_DECISION = {
   reopen: 'sp_admin_reopen_profile',
 } as const;
 
+/** The member is told about every decision except a reopen. */
+const NOTIFIED_DECISIONS = {
+  approve: 'profile.approved',
+  requestChanges: 'profile.needs_changes',
+  reject: 'profile.rejected',
+  reopen: null,
+} as const;
+
 @Injectable()
 export class PostgresReviewRepository implements ReviewRepository {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(
+    private readonly db: DatabaseService,
+    @Inject(NotificationsService) private readonly notifications: NotificationEmitter,
+  ) {}
 
   async listAwaitingReview(): Promise<QueueRow[]> {
     const result = await this.db.query<QueueDbRow>(
@@ -92,7 +109,7 @@ export class PostgresReviewRepository implements ReviewRepository {
     }
 
     const media = await this.db.query<MediaDbRow>(
-      `SELECT m."purpose", m."storageKey", m."contentType", m."attachedAt"
+      `SELECT m."purpose", m."storageKey", m."contentType", m."checksum", m."attachedAt"
        FROM "KycMedia" m
        JOIN "KycVerifications" k ON k."id" = m."verificationId"
        WHERE k."userId" = $1 AND m."attachedAt" IS NOT NULL`,
@@ -105,10 +122,10 @@ export class PostgresReviewRepository implements ReviewRepository {
     return {
       ...fields,
       photo: photo
-        ? { storageKey: photo.storageKey, contentType: photo.contentType }
+        ? { storageKey: photo.storageKey, contentType: photo.contentType, checksum: photo.checksum }
         : null,
       idDocument: id
-        ? { storageKey: id.storageKey, contentType: id.contentType }
+        ? { storageKey: id.storageKey, contentType: id.contentType, checksum: id.checksum }
         : null,
       submittedAt: profileSubmittedAt ? new Date(profileSubmittedAt) : null,
     };
@@ -117,8 +134,8 @@ export class PostgresReviewRepository implements ReviewRepository {
   async recordDocumentView(entry: DocumentViewEntry): Promise<void> {
     await this.db.query(
       `INSERT INTO "AdminAuditLog"
-         ("adminId", "action", "targetId", "requestId", "ipAddress", "userAgent", "createdAt")
-       VALUES ($1, 'VIEW_DOCUMENT', $2, $3, $4, $5, $6)`,
+         ("adminId", "action", "targetId", "requestId", "ipAddress", "userAgent", "createdAt", "notes")
+       VALUES ($1, 'VIEW_DOCUMENT', $2, $3, $4, $5, $6, $7)`,
       [
         entry.adminId,
         entry.targetId,
@@ -126,8 +143,37 @@ export class PostgresReviewRepository implements ReviewRepository {
         entry.audit.ip,
         entry.audit.userAgent,
         entry.now,
+        entry.reason ?? null,
       ],
     );
+  }
+
+  async recordDocumentViewWithinLimit(entry: DocumentViewEntry, since: Date, perHour: number): Promise<'ok' | 'beyondLimit' | 'needsReason'> {
+    return this.db.transaction(async (client) => {
+      // One admin's views are counted and recorded one request at a time.
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`idview:${entry.adminId}`]);
+      const counted = await client.query(
+        `SELECT count(*)::int AS n FROM "AdminAuditLog" WHERE "adminId" = $1 AND "action" = 'VIEW_DOCUMENT' AND "createdAt" >= $2`,
+        [entry.adminId, since],
+      );
+      const beyond = ((counted.rows[0]?.n as number | undefined) ?? 0) >= perHour;
+      if (beyond && !entry.reason) return 'needsReason' as const;
+      await client.query(
+        `INSERT INTO "AdminAuditLog"
+           ("adminId", "action", "targetId", "requestId", "ipAddress", "userAgent", "createdAt", "notes")
+         VALUES ($1, 'VIEW_DOCUMENT', $2, $3, $4, $5, $6, $7)`,
+        [entry.adminId, entry.targetId, entry.audit.requestId, entry.audit.ip, entry.audit.userAgent, entry.now, entry.reason ?? null],
+      );
+      return beyond ? ('beyondLimit' as const) : ('ok' as const);
+    });
+  }
+
+  async countDocumentViews(adminId: string, since: Date): Promise<number> {
+    const result = await this.db.query(
+      `SELECT count(*)::int AS n FROM "AdminAuditLog" WHERE "adminId" = $1 AND "action" = 'VIEW_DOCUMENT' AND "createdAt" >= $2`,
+      [adminId, since],
+    );
+    return (result.rows[0]?.n as number | undefined) ?? 0;
   }
 
   async applyDecision(
@@ -181,6 +227,15 @@ export class PostgresReviewRepository implements ReviewRepository {
         ],
       );
       await this.callDecisionProcedure(client, input);
+
+      const code = NOTIFIED_DECISIONS[input.decision];
+
+      if (code) {
+        await this.notifications.emit(
+          notificationEvents.profileDecision(code, input.userId, input.now),
+          client,
+        );
+      }
 
       return {
         kind: 'decided',

@@ -20,7 +20,12 @@ export interface AuthTokenPayload {
    * the member first uses it.
    */
   sv?: number;
+  /** Which kind of app the token was issued to. Absent means the website. */
+  client?: 'native';
 }
+
+/** What a sign-in or refresh request says about the app asking. */
+export type ClientType = 'web' | 'native';
 
 export interface AuthenticatedUser extends AuthTokenPayload {
   iat?: number;

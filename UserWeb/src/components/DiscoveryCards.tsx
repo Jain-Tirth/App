@@ -41,16 +41,19 @@ interface ProfileCardProps {
   onLogout?: () => void;
   /** Extra actions under the card (kept outside the link). */
   children?: ReactNode;
+  /** Called when the card link is opened (recommendations count it for the ranking experiment). */
+  onOpen?: () => void;
 }
 
 /** Shows only the story 6 card fields. Links use profileRef and nothing else. */
-export function ProfileCard({ card, backSearch, token, onLogout, children }: ProfileCardProps) {
+export function ProfileCard({ card, backSearch, token, onLogout, children, onOpen }: ProfileCardProps) {
   const age = formatAge(card.age);
   return (
     <li className="flex min-w-0 list-none flex-col gap-3" data-testid="profile-card">
       <Link
         to={`/profile/${encodeURIComponent(card.profileRef)}`}
         state={{ backSearch }}
+        onClick={onOpen}
         className="block flex-1 overflow-hidden rounded-2xl border border-brand-border bg-white transition-all hover:-translate-y-1 hover:shadow-glow focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary"
       >
         <div className="flex items-center gap-3 border-b border-brand-border/60 bg-gradient-to-r from-brand-primary-soft to-brand-gold-light/60 p-5">

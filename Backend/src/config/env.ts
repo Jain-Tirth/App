@@ -145,6 +145,25 @@ const timeZoneName = (fallback: string) =>
     { message: 'must be a valid IANA time zone' },
   );
 
+const optionalBoolean = (fallback: boolean) =>
+  z.preprocess(
+    (value) =>
+      value === undefined || (typeof value === 'string' && value.trim() === '')
+        ? String(fallback)
+        : value,
+    z.enum(['true', 'false']).transform((value) => value === 'true'),
+  );
+
+const optionalEncryptionKey = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z
+    .string()
+    .refine((value) => Buffer.from(value, 'base64').length === 32, {
+      message: 'must be 32 bytes encoded as base64',
+    })
+    .optional(),
+);
+
 const envSchema = z
   .object({
   NODE_ENV: nodeEnvSchema,
@@ -153,6 +172,8 @@ const envSchema = z
   AGE_MIN_MALE: minimumAge(21),
   AGE_MIN_FEMALE: minimumAge(18),
   REDIS_URL: optionalString('redis://localhost:6379'),
+  // Realtime across several API instances: Redis presence and the Socket.io Redis adapter (decision D3). Off = one instance.
+  REALTIME_REDIS: optionalBoolean(false),
   JWT_SECRET: z.string().min(1),
   JWT_EXPIRES_IN: optionalString('7d'),
   JWT_REFRESH_SECRET: z.string().min(1),
@@ -188,9 +209,55 @@ const envSchema = z
   REVIEW_BUSINESS_START: clockMinutes('09:00'),
   REVIEW_BUSINESS_END: clockMinutes('18:00'),
   REVIEW_TIMEZONE: timeZoneName('Asia/Kolkata'),
+  MAIL_PROVIDER: z.enum(['resend', 'smtp', 'dev']).default('dev'),
+  RESEND_API_KEY: optionalString(''),
+  // SMTP (for example Gmail: smtp.gmail.com, 465, the account address and a Google App Password).
+  SMTP_HOST: optionalString('smtp.gmail.com'),
+  SMTP_PORT: optionalPositiveInt(465),
+  SMTP_USER: optionalString(''),
+  SMTP_PASSWORD: optionalString(''),
+  MAIL_FROM: optionalString(''),
+  APP_PUBLIC_URL: optionalString(''),
+  // Video calls and live events (phase 3). Empty AGORA_* keeps the dev token provider, which carries no real media.
+  AGORA_APP_ID: optionalString(''),
+  AGORA_APP_CERTIFICATE: optionalString(''),
+  VIDEO_TOKEN_TTL_SECONDS: optionalPositiveInt(900),
+  PROFILE_REMINDER_AFTER_DAYS: optionalPositiveInt(2),
+  PROFILE_REMINDER_EVERY_DAYS: optionalPositiveInt(7),
+  PROFILE_REMINDER_MAX_COUNT: optionalPositiveInt(3),
   FCM_PROJECT_ID: optionalString(''),
   FCM_CLIENT_EMAIL: optionalString(''),
   FCM_PRIVATE_KEY: optionalString(''),
+  PUSH_PROVIDER: z.enum(['webpush', 'dev', 'none']).default('dev'),
+  VAPID_PUBLIC_KEY: optionalString(''),
+  VAPID_PRIVATE_KEY: optionalString(''),
+  VAPID_SUBJECT: optionalString(''),
+  /** Push to the phone app through Firebase Cloud Messaging (also reaches iOS via the APNs key in the Firebase project). */
+  NATIVE_PUSH_PROVIDER: z.enum(['fcm', 'none']).default('none'),
+  SMS_PROVIDER: z.enum(['dev', 'none']).default('dev'),
+  PAYMENT_PROVIDER: z.enum(['razorpay', 'fake', 'none']).default('fake'),
+  RAZORPAY_KEY_ID: optionalString(''),
+  RAZORPAY_KEY_SECRET: optionalString(''),
+  RAZORPAY_WEBHOOK_SECRET: optionalString(''),
+  /** Shared secret RevenueCat sends in the Authorization header of its webhook. Empty: store purchases are switched off (404). */
+  REVENUECAT_WEBHOOK_SECRET: optionalString(''),
+  SECURITY_ALERT_EMAIL: optionalString(''),
+  /** Comma-separated IPs and IPv4 CIDRs that may use the admin API. Empty = no restriction. */
+  ADMIN_IP_ALLOWLIST: optionalString(''),
+  /** How many reverse proxies sit in front of the API; 0 = none, the socket address is the client. */
+  TRUST_PROXY_HOPS: z.preprocess((v) => (v === undefined || (typeof v === 'string' && v.trim() === '') ? 0 : v), z.coerce.number().int().min(0).max(5)),
+  /** Comma-separated browser origins (UserWeb, AdminPanel) allowed to call the API cross-origin in production. Empty = same origin only. */
+  CORS_ALLOWED_ORIGINS: optionalString(''),
+  /** Comma-separated browser origins allowed to open the real-time socket in production. */
+  REALTIME_ALLOWED_ORIGINS: optionalString(''),
+  /** SEC-17: ID-document views one admin may open in an hour before each further view needs a written reason and raises an alert. */
+  /** SEC-35: distinct members reporting one member within the window before the profile is hidden pending review. */
+  REPORT_AUTO_HIDE_THRESHOLD: z.preprocess((v) => (v === undefined || (typeof v === 'string' && v.trim() === '') ? 3 : v), z.coerce.number().int().min(2).max(100)),
+  REPORT_AUTO_HIDE_WINDOW_DAYS: z.preprocess((v) => (v === undefined || (typeof v === 'string' && v.trim() === '') ? 30 : v), z.coerce.number().int().min(1).max(365)),
+  ADMIN_ID_VIEWS_PER_HOUR: z.preprocess((v) => (v === undefined || (typeof v === 'string' && v.trim() === '') ? 20 : v), z.coerce.number().int().min(1).max(1000)),
+  CHAT_REQUIRE_MUTUAL_MATCH: optionalBoolean(true),
+  CHAT_REQUIRE_PRIME: optionalBoolean(false),
+  CHAT_ENCRYPTION_KEY: optionalEncryptionKey,
   })
   .superRefine((value, context) => {
     if (value.REVIEW_BUSINESS_START >= value.REVIEW_BUSINESS_END) {
@@ -207,6 +274,104 @@ const envSchema = z
         path: ['STORAGE_PROVIDER'],
         message: 'the fake provider is not allowed in production',
       });
+    }
+
+    // Members must actually receive OTP and reminder emails in production.
+    if (value.MAIL_PROVIDER === 'dev' && isProduction) {
+      context.addIssue({
+        code: 'custom',
+        path: ['MAIL_PROVIDER'],
+        message: 'the dev mail sender is not allowed in production',
+      });
+    }
+
+    // Dev push and SMS senders deliver nothing; production must choose a real provider or none.
+    for (const name of ['PUSH_PROVIDER', 'SMS_PROVIDER'] as const) {
+      if (value[name] === 'dev' && isProduction) {
+        context.addIssue({
+          code: 'custom',
+          path: [name],
+          message: 'the dev sender is not allowed in production',
+        });
+      }
+    }
+
+    // Three different, long signing secrets in production. If two were equal, a token signed for one purpose
+    // (for example a member access token) would pass the check for another (the admin guard).
+    if (isProduction) {
+      const secrets = { JWT_SECRET: value.JWT_SECRET, JWT_REFRESH_SECRET: value.JWT_REFRESH_SECRET, ADMIN_JWT_SECRET: value.ADMIN_JWT_SECRET };
+      for (const [name, secret] of Object.entries(secrets)) {
+        if (secret.length < 32) {
+          context.addIssue({ code: 'custom', path: [name], message: 'must be at least 32 characters in production' });
+        }
+      }
+      if (new Set(Object.values(secrets)).size !== 3) {
+        context.addIssue({ code: 'custom', path: ['JWT_SECRET'], message: 'JWT_SECRET, JWT_REFRESH_SECRET and ADMIN_JWT_SECRET must all be different in production' });
+      }
+    }
+
+    if (value.PAYMENT_PROVIDER === 'fake' && nodeEnv !== 'development') {
+      context.addIssue({
+        code: 'custom',
+        path: ['PAYMENT_PROVIDER'],
+        message: 'the fake payment provider is only for local development; staging and production must set PAYMENT_PROVIDER to razorpay (test keys on staging) or none',
+      });
+    }
+
+    if (value.PAYMENT_PROVIDER === 'razorpay') {
+      for (const name of ['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET'] as const) {
+        if (value[name] === '') {
+          context.addIssue({
+            code: 'custom',
+            path: [name],
+            message: 'is required when PAYMENT_PROVIDER is razorpay',
+          });
+        }
+      }
+    }
+
+    if (value.NATIVE_PUSH_PROVIDER === 'fcm') {
+      for (const name of ['FCM_PROJECT_ID', 'FCM_CLIENT_EMAIL', 'FCM_PRIVATE_KEY'] as const) {
+        if (value[name] === '') {
+          context.addIssue({ code: 'custom', path: [name], message: 'is required when NATIVE_PUSH_PROVIDER is fcm' });
+        }
+      }
+    }
+
+    if (value.PUSH_PROVIDER === 'webpush') {
+      for (const name of ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT'] as const) {
+        if (value[name] === '') {
+          context.addIssue({
+            code: 'custom',
+            path: [name],
+            message: 'is required when PUSH_PROVIDER is webpush',
+          });
+        }
+      }
+    }
+
+    if (value.MAIL_PROVIDER === 'resend') {
+      for (const name of ['RESEND_API_KEY', 'MAIL_FROM', 'APP_PUBLIC_URL'] as const) {
+        if (value[name] === '') {
+          context.addIssue({
+            code: 'custom',
+            path: [name],
+            message: 'is required when MAIL_PROVIDER is resend',
+          });
+        }
+      }
+    }
+
+    if (value.MAIL_PROVIDER === 'smtp') {
+      for (const name of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD', 'MAIL_FROM', 'APP_PUBLIC_URL'] as const) {
+        if (value[name] === '') {
+          context.addIssue({
+            code: 'custom',
+            path: [name],
+            message: 'is required when MAIL_PROVIDER is smtp',
+          });
+        }
+      }
     }
 
     if (value.STORAGE_PROVIDER === 's3') {
@@ -280,6 +445,10 @@ export const env = {
   get isProduction(): boolean {
     return isProduction;
   },
+  /** Staging and production: reachable by other people, so browser origins are restricted. Only local development is open. */
+  get isDeployed(): boolean {
+    return nodeEnv !== 'development';
+  },
   get envFile(): string {
     return envFile;
   },
@@ -291,6 +460,9 @@ export const env = {
   },
   get redisUrl(): string {
     return loadEnv().REDIS_URL;
+  },
+  get realtimeRedis(): boolean {
+    return loadEnv().REALTIME_REDIS;
   },
   get ageMinimums() {
     const parsed = loadEnv();
@@ -393,6 +565,91 @@ export const env = {
       endMinute: parsed.REVIEW_BUSINESS_END,
       timeZone: parsed.REVIEW_TIMEZONE,
     };
+  },
+  get video() {
+    const parsed = loadEnv();
+    const live = parsed.AGORA_APP_ID !== '' && parsed.AGORA_APP_CERTIFICATE !== '';
+    return { provider: live ? ('agora' as const) : ('dev' as const), appId: parsed.AGORA_APP_ID, appCertificate: parsed.AGORA_APP_CERTIFICATE, tokenTtlSeconds: parsed.VIDEO_TOKEN_TTL_SECONDS };
+  },
+  get mail() {
+    const parsed = loadEnv();
+
+    // Safety net: a run against a "_test" database never sends real email, whatever MAIL_PROVIDER says, so test traffic
+    // cannot reach real mail servers (fake addresses bounce and count against the provider's daily limit).
+    const databaseName = (parsed.DATABASE_URL ?? '').split('?')[0].split('/').pop() ?? '';
+    const onTestDatabase = !isProduction && databaseName.endsWith('_test');
+
+    return {
+      provider: onTestDatabase ? ('dev' as const) : parsed.MAIL_PROVIDER,
+      resendApiKey: parsed.RESEND_API_KEY,
+      smtp: { host: parsed.SMTP_HOST, port: parsed.SMTP_PORT, user: parsed.SMTP_USER, password: parsed.SMTP_PASSWORD },
+      from: parsed.MAIL_FROM,
+      appPublicUrl: parsed.APP_PUBLIC_URL,
+    };
+  },
+  get profileReminder() {
+    const parsed = loadEnv();
+
+    return {
+      afterDays: parsed.PROFILE_REMINDER_AFTER_DAYS,
+      everyDays: parsed.PROFILE_REMINDER_EVERY_DAYS,
+      maxCount: parsed.PROFILE_REMINDER_MAX_COUNT,
+    };
+  },
+  get push() {
+    const parsed = loadEnv();
+
+    return {
+      provider: parsed.PUSH_PROVIDER,
+      vapidPublicKey: parsed.VAPID_PUBLIC_KEY,
+      vapidPrivateKey: parsed.VAPID_PRIVATE_KEY,
+      vapidSubject: parsed.VAPID_SUBJECT,
+    };
+  },
+  get nativePush() {
+    const parsed = loadEnv();
+
+    return { provider: parsed.NATIVE_PUSH_PROVIDER };
+  },
+  get chat() {
+    const parsed = loadEnv();
+
+    return {
+      requireMutualMatch: parsed.CHAT_REQUIRE_MUTUAL_MATCH,
+      requirePrime: parsed.CHAT_REQUIRE_PRIME,
+      /** Base64 32 bytes; when unset the chat key is derived from KYC_ENCRYPTION_KEY. */
+      encryptionKey: parsed.CHAT_ENCRYPTION_KEY ?? null,
+    };
+  },
+  get payments() {
+    const parsed = loadEnv();
+
+    return {
+      provider: parsed.PAYMENT_PROVIDER,
+      keyId: parsed.RAZORPAY_KEY_ID,
+      keySecret: parsed.RAZORPAY_KEY_SECRET,
+      webhookSecret: parsed.RAZORPAY_WEBHOOK_SECRET,
+      revenueCatWebhookSecret: parsed.REVENUECAT_WEBHOOK_SECRET,
+    };
+  },
+  get security() {
+    const parsed = loadEnv();
+    const list = (text: string) => text.split(',').map((item) => item.trim()).filter((item) => item !== '');
+
+    return {
+      alertEmail: parsed.SECURITY_ALERT_EMAIL,
+      adminIpAllowlist: list(parsed.ADMIN_IP_ALLOWLIST),
+      trustProxyHops: parsed.TRUST_PROXY_HOPS,
+      realtimeAllowedOrigins: list(parsed.REALTIME_ALLOWED_ORIGINS),
+      corsAllowedOrigins: list(parsed.CORS_ALLOWED_ORIGINS),
+      adminIdViewsPerHour: parsed.ADMIN_ID_VIEWS_PER_HOUR,
+      reportAutoHide: { threshold: parsed.REPORT_AUTO_HIDE_THRESHOLD, windowDays: parsed.REPORT_AUTO_HIDE_WINDOW_DAYS },
+    };
+  },
+  get sms() {
+    const parsed = loadEnv();
+
+    return { provider: parsed.SMS_PROVIDER };
   },
   get fcm() {
     const parsed = loadEnv();

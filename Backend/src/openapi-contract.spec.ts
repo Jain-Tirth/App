@@ -38,4 +38,25 @@ describe('openapi.yaml', () => {
       expect(text).toContain(code);
     }
   });
+
+  it('documents the phase 3 endpoints', () => {
+    const doc = yaml.load(text) as { paths: Record<string, unknown> };
+    for (const path of [
+      '/profiles/{profileRef}/horoscope/match',
+      '/billing/coupons/check',
+      '/referrals/me',
+      '/success-stories',
+      '/public/success-stories',
+      '/account/ownership-transfer',
+      '/ownership-transfer/accept',
+      '/auth/login/otp/request',
+      '/auth/email/verify',
+      '/experiments/me',
+      '/admin/analytics/cohorts',
+      '/elite/me',
+      '/admin/elite/clients/{userId}/introductions',
+    ]) {
+      expect(doc.paths[path]).toBeDefined();
+    }
+  });
 });

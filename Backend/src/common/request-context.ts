@@ -6,17 +6,12 @@ export interface ClientRequestContext {
   language?: string;
 }
 
+/**
+ * The caller's address as Express resolved it. Express honours `trust proxy` (set from TRUST_PROXY_HOPS in main.ts),
+ * so behind N trusted proxies it takes the right X-Forwarded-For entry and otherwise the socket address. The raw header
+ * is never read here: any client can send it, so trusting its first value let callers forge audit IPs and dodge per-IP limits.
+ */
 export function getClientIp(request: Request): string {
-  const forwarded = request.headers['x-forwarded-for'];
-
-  if (typeof forwarded === 'string' && forwarded.trim().length > 0) {
-    return forwarded.split(',')[0].trim();
-  }
-
-  if (Array.isArray(forwarded) && forwarded.length > 0) {
-    return forwarded[0].split(',')[0].trim();
-  }
-
   return request.ip ?? request.socket?.remoteAddress ?? '';
 }
 

@@ -19,6 +19,8 @@ export interface DocumentViewEntry {
   targetId: string;
   audit: AuditContext;
   now: Date;
+  /** Required once the admin is past the hourly limit (SEC-17); kept in the audit row. */
+  reason?: string;
 }
 
 /** The member state a decision is made against, read under the row lock. */
@@ -41,6 +43,13 @@ export interface ReviewRepository {
   listAwaitingReview(): Promise<QueueRow[]>;
   findSubject(userId: string): Promise<ReviewSubject | null>;
   recordDocumentView(entry: DocumentViewEntry): Promise<void>;
+  /** ID-document views by one admin since a time (SEC-17 bulk-view limit). */
+  countDocumentViews(adminId: string, since: Date): Promise<number>;
+  /**
+   * Count and record in one step per admin, so parallel requests cannot all pass the limit together.
+   * 'needsReason': the admin is at the limit and gave no reason (nothing recorded). 'beyondLimit': recorded, past the limit.
+   */
+  recordDocumentViewWithinLimit(entry: DocumentViewEntry, since: Date, perHour: number): Promise<'ok' | 'beyondLimit' | 'needsReason'>;
   applyDecision(
     input: DecisionInput,
     decide: (state: ReviewState) => ReviewTransition,

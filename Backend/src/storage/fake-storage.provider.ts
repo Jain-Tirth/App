@@ -29,7 +29,8 @@ export class FakeStorageProvider implements ObjectStorage {
     return this.sign('get', input.key, input.expiresInSeconds);
   }
 
-  async inspect(key: string): Promise<StoredObject | null> {
+  // maxBytes only bounds how much the real provider streams; the fake holds the whole object, so it reports the true size.
+  async inspect(key: string, _maxBytes?: number): Promise<StoredObject | null> {
     const bytes = this.objects.get(key);
 
     if (!bytes) {

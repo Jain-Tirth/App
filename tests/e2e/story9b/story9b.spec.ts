@@ -73,17 +73,16 @@ test.describe('story 9b', () => {
     const m = await approved();
     const log = track(page);
     await uiLogin(page, m);
-    // skeleton (delay only)
-    let held = true;
+    // skeleton: hold every settings GET (dev StrictMode loads twice) until the skeleton has been seen
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => { release = r; });
     await page.route('**/account/settings', async (route) => {
-      if (route.request().method() === 'GET' && held) {
-        held = false;
-        await new Promise((r) => setTimeout(r, 1200));
-      }
+      if (route.request().method() === 'GET') await gate;
       await route.continue();
     });
     await page.goto('/settings');
     await expect(page.getByTestId('settings-skeleton')).toBeVisible();
+    release();
     await expect(page.getByTestId('settings-skeleton')).toHaveCount(0);
     await page.unroute('**/account/settings');
 
@@ -317,7 +316,7 @@ test.describe('story 9b', () => {
     await page.reload();
     await expect(page.getByTestId('settings-skeleton')).toHaveCount(0);
     await expect(page.getByTestId('export-download')).toHaveCount(0);
-    expect(await page.evaluate((id) => localStorage.getItem(`user_export_request:${id}`), m.userId)).toBeNull();
+    await expect.poll(() => page.evaluate((id) => localStorage.getItem(`user_export_request:${id}`), m.userId)).toBeNull();
 
     // 410: server-side expiry. Seed a fresh stored id from the DB row, then expire the row.
     const row = await db((c) => c.query('select id from "AccountExportRequests" where "userId"=$1 order by "requestedAt" desc limit 1', [m.userId]));
@@ -329,7 +328,7 @@ test.describe('story 9b', () => {
     await page.getByTestId('export-download').click();
     await friendly(page.getByTestId('export-download-error'), MSG.expired);
     await expect(page.getByTestId('export-download')).toHaveCount(0);
-    expect(await page.evaluate((id) => localStorage.getItem(`user_export_request:${id}`), m.userId)).toBeNull();
+    await expect.poll(() => page.evaluate((id) => localStorage.getItem(`user_export_request:${id}`), m.userId)).toBeNull();
     await shot(page, 'ac5-410');
 
     // 404: another member's request id

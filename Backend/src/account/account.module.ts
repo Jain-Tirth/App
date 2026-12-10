@@ -1,3 +1,4 @@
+import { NotificationsModule } from '../notifications/notifications.module';
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { env } from '../config/env';
@@ -18,7 +19,7 @@ import { PostgresStepUpRepository } from './postgres-step-up.repository';
 import { StepUpService } from './step-up.service';
 
 @Module({
-  imports: [StorageModule, JwtModule.register({})],
+  imports: [StorageModule, JwtModule.register({}), NotificationsModule],
   controllers: [AccountController],
   providers: [
     AccountService,

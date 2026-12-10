@@ -1,7 +1,9 @@
 import { createHmac } from 'node:crypto';
 import { Module } from '@nestjs/common';
 import { env } from '../config/env';
+import { MAIL_SENDER, type MailSender } from '../mail/mail.types';
 import { DevPasswordResetSender } from './dev-password-reset.sender';
+import { MailPasswordResetSender } from './mail-password-reset.sender';
 import {
   AdminPasswordResetController,
   MemberPasswordResetController,
@@ -35,11 +37,17 @@ import { PostgresPasswordResetRepository } from './postgres-password-reset.repos
     // an effect while a sender exists, which is development only.
     { provide: PASSWORD_RESET_EXPOSE_CODE, useFactory: () => !env.isProduction },
     {
-      // No real provider exists yet (a later story adds SES). Outside
-      // development the sender is null and the flow fails closed.
+      // A real mail provider (Resend or SMTP) delivers by email wherever it is configured. Without one, only
+      // development gets the dev sender; elsewhere the sender is null and the
+      // flow fails closed.
       provide: PASSWORD_RESET_SENDER,
-      useFactory: (): PasswordResetSender | null =>
-        env.nodeEnv === 'development' ? new DevPasswordResetSender() : null,
+      inject: [MAIL_SENDER],
+      useFactory: (mail: MailSender): PasswordResetSender | null =>
+        env.mail.provider !== 'dev'
+          ? new MailPasswordResetSender(mail, env.passwordReset.codeMinutes)
+          : env.nodeEnv === 'development'
+            ? new DevPasswordResetSender()
+            : null,
     },
   ],
 })

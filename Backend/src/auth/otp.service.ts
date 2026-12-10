@@ -1,11 +1,16 @@
 import {
   BadRequestException,
+  HttpStatus,
+  Inject,
   Injectable,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt } from 'crypto';
+import { ApiException } from '../common/api-error';
 import { env } from '../config/env';
+import { MAIL_SENDER, MailDeliveryError, type MailSender } from '../mail/mail.types';
 
 export interface OtpIssueResult {
   otpCode: string;
@@ -25,10 +30,14 @@ const OTP_EXPIRY_MINUTES = 5;
 
 @Injectable()
 export class OtpService {
+  private readonly logger = new Logger(OtpService.name);
   private readonly jwtSecret: string;
   private readonly encryptionKey: Buffer;
 
-  constructor(private readonly jwtService: JwtService) {
+  constructor(
+    private readonly jwtService: JwtService,
+    @Inject(MAIL_SENDER) private readonly mail: MailSender,
+  ) {
     this.jwtSecret = env.jwt.secret;
     // Generate a consistent 32-byte key for AES-256-CBC from JWT_SECRET
     this.encryptionKey = createHash('sha256').update(this.jwtSecret).digest();
@@ -58,6 +67,34 @@ export class OtpService {
     });
 
     return { otpCode, otpToken, expiresAt };
+  }
+
+  /**
+   * Emails the code to the member. A provider failure becomes 503
+   * OTP_DELIVERY_FAILED; the member retries with resend (or registers again,
+   * which reuses the unverified account).
+   */
+  async deliver(email: string, otpCode: string): Promise<void> {
+    try {
+      await this.mail.send({
+        to: email,
+        subject: `${otpCode} is your Dhobi Matrimony verification code`,
+        text:
+          `Your verification code is ${otpCode}.\n\n` +
+          `It expires in ${OTP_EXPIRY_MINUTES} minutes. Do not share it with anyone. ` +
+          'If you did not create a Dhobi Matrimony account, ignore this email.',
+      });
+    } catch (error) {
+      if (error instanceof MailDeliveryError) {
+        this.logger.error(`OTP email not delivered: ${error.message}`);
+        throw new ApiException(
+          HttpStatus.SERVICE_UNAVAILABLE,
+          'OTP_DELIVERY_FAILED',
+          'We could not send your verification code. Try again in a moment.',
+        );
+      }
+      throw error;
+    }
   }
 
   verifyOtpToken(

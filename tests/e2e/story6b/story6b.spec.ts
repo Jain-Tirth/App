@@ -503,13 +503,18 @@ test.describe('AC7 card content', () => {
     const { m, d } = await memberWithCandidates();
     await openAs(page, m, `/app?city=${d.tag}`);
     await expect(resultCards(page)).toHaveCount(20);
-    const lines = async (card: Locator) => (await card.innerText()).split('\n').map((s) => s.trim()).filter(Boolean);
+    // The card's content is its profile link; story 7 added an action row (Send interest, Shortlist) below the link.
+    const lines = async (card: Locator) => (await card.locator('a').first().innerText()).split('\n').map((s) => s.trim()).filter(Boolean);
     const age = `${ageOf()} years`;
     expect(await lines(resultCards(page).nth(0))).toEqual(['Asha', age, 'Verified', d.tag, 'Jain | Dhobi', 'Engineer']);
     const second: Seed = d.page[1]; // Devi43: odd index, not verified, no photo
     expect(await lines(resultCards(page).nth(1))).toEqual([second.firstName, age, d.tag, 'Jain | Dhobi', 'Engineer']);
     expect(await hrefs(resultCards(page))).toEqual(d.page.slice(0, 20).map((s) => `/profile/${s.profileRef}`));
-    await expect(resultCards(page).locator('button, input, select')).toHaveCount(0);
+    await expect(resultCards(page).locator('a').first().locator('button, input, select')).toHaveCount(0);
+    const firstActions = await resultCards(page).nth(0).locator('button, input, select').evaluateAll((els) => els.map((e) => (e.textContent ?? '').trim()));
+    expect(firstActions).toHaveLength(2);
+    expect(firstActions[0]).toMatch(/interest/i);
+    expect(firstActions[1]).toBe('Shortlist');
     await shot(page, 'ac7-cards');
   });
 

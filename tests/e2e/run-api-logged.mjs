@@ -21,7 +21,7 @@ const BASE = 'http://127.0.0.1:3101/api/v1';
 const logStream = createWriteStream(path.join(ART, `api-run-${tag}.log`));
 const child = spawn(process.execPath, ['dist/main.js'], {
   cwd: BACKEND,
-  env: { ...process.env, DATABASE_URL: DB, PORT: '3101', NODE_ENV: 'development', STORAGE_PROVIDER: 'fake', KYC_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64') },
+  env: { ...process.env, DATABASE_URL: DB, PORT: '3101', NODE_ENV: 'development', STORAGE_PROVIDER: 'fake', KYC_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'), TRUST_PROXY_HOPS: '1' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 child.stdout.pipe(logStream, { end: false });

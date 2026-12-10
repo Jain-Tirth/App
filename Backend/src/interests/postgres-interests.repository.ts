@@ -3,9 +3,15 @@ import { DatabaseService } from '../database/database.service';
 import {
   CARD_COLUMNS,
   CARD_JOINS,
+  NOT_HIDDEN_FOR_REPORTS,
   NOT_PENDING_DELETION,
 } from '../discovery/discovery-queries';
 import type { DiscoveryCard } from '../discovery/discovery.types';
+import { notificationEvents } from '../notifications/notification-events';
+import {
+  NotificationsService,
+  type NotificationEmitter,
+} from '../notifications/notifications.service';
 import type {
   ClearCooldownInput,
   InterestListCriteria,
@@ -53,7 +59,10 @@ async function writeEvent(
 
 @Injectable()
 export class PostgresInterestsRepository implements InterestRepository {
-  constructor(@Inject(DatabaseService) private readonly db: Db) {}
+  constructor(
+    @Inject(DatabaseService) private readonly db: Db,
+    @Inject(NotificationsService) private readonly notifications: NotificationEmitter,
+  ) {}
 
   async findUserIdByProfileRef(profileRef: string): Promise<string | null> {
     const result = await this.db.query(
@@ -105,6 +114,10 @@ export class PostgresInterestsRepository implements InterestRepository {
       const interest = toRecord(inserted.rows[0]);
 
       await writeEvent(client, interest.id, input.senderId, null, 'pending', input.now);
+      await this.notifications.emit(
+        notificationEvents.interestReceived(input.receiverId, interest.id),
+        client,
+      );
 
       return { kind: 'created', interest };
     });
@@ -124,7 +137,7 @@ export class PostgresInterestsRepository implements InterestRepository {
       // indistinguishable from an unknown one.
       const ownerColumn = request.action === 'withdraw' ? 'senderId' : 'receiverId';
       const found = await client.query(
-        `SELECT ${RECORD_COLUMNS} FROM "Interests"
+        `SELECT ${RECORD_COLUMNS}, "senderId", "receiverId" FROM "Interests"
          WHERE "id" = $1 AND "${ownerColumn}" = $2 FOR UPDATE`,
         [request.interestId, request.actorId],
       );
@@ -156,6 +169,26 @@ export class PostgresInterestsRepository implements InterestRepository {
         request.now,
       );
 
+      const { senderId, receiverId } = found.rows[0];
+
+      if (decision.to === 'accepted') {
+        await this.notifications.emit(
+          notificationEvents.interestAnswered('interest.accepted', senderId, current.id),
+          client,
+        );
+
+        for (const member of [senderId, receiverId]) {
+          await this.notifications.emit(notificationEvents.mutualMatch(member, current.id), client);
+        }
+      }
+
+      if (decision.to === 'declined') {
+        await this.notifications.emit(
+          notificationEvents.interestAnswered('interest.declined', senderId, current.id),
+          client,
+        );
+      }
+
       return { kind: 'done', interest: toRecord(updated.rows[0]) };
     });
   }
@@ -170,6 +203,7 @@ export class PostgresInterestsRepository implements InterestRepository {
       `u."profileReviewStatus" = 'approved'`,
       `u."accountStatus" = 'active'`,
       NOT_PENDING_DELETION,
+      NOT_HIDDEN_FOR_REPORTS,
     ];
 
     if (criteria.status) {

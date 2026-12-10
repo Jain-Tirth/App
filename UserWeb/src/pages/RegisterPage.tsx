@@ -6,6 +6,7 @@ import { ErrorNotice, FieldError } from '../components/ErrorNotice';
 import { describeError, type FriendlyError } from '../errors/messages';
 import { ageInYearsUtc, dateOfBirthHint, todayUtc } from '../lib/age';
 import { EMPLOYMENT_TYPE_OPTIONS } from '../lib/discovery';
+import { stepProblem, wizardProgress } from '../lib/wizard';
 import type { ProfileResponse } from '../types';
 import { useFormDraft } from '../pwa/useFormDraft';
 import { userIdFromAccessToken } from '../pwa/tokenUser';
@@ -225,7 +226,10 @@ export function WizardPage({ token, profile, onProfileUpdate }: WizardPageProps)
     }
   }
 
-  const completionPct = profile?.completion?.percentage ?? Math.round(((step - 1) / 5) * 100);
+  // Only saved steps count, so opening the next step does not move the bar.
+  const completionPct = wizardProgress(profile?.completion?.completedSteps);
+  // Save stays disabled while the current step fails a client-side check (age gate, required fields).
+  const currentProblem = stepProblem(step, { step1, step3, step4, step5 });
 
   return (
     <div className="min-h-screen bg-brand-canvas py-8 px-4 sm:px-6 lg:px-8">
@@ -241,14 +245,15 @@ export function WizardPage({ token, profile, onProfileUpdate }: WizardPageProps)
             <span className="text-xs font-semibold uppercase tracking-wider text-brand-muted">
               Step {step} of 5: <span className="text-brand-charcoal">{STEPS[step - 1].title}</span>
             </span>
-            <span className="text-xs font-bold text-brand-primary">{Math.max(completionPct, Math.round((step / 5) * 100))}% Finished</span>
+            <span data-testid="wizard-progress-label" className="text-xs font-bold text-brand-primary">{completionPct}% Finished</span>
           </div>
 
           {/* Progress Line */}
           <div className="h-2 w-full overflow-hidden rounded-full bg-brand-primary-soft">
             <div
               className="h-full rounded-full bg-brand-primary transition-all duration-500 ease-out shadow-sm"
-              style={{ width: `${Math.max(completionPct, Math.round((step / 5) * 100))}%` }}
+              data-testid="wizard-progress-bar"
+              style={{ width: `${completionPct}%` }}
             />
           </div>
 
@@ -729,9 +734,15 @@ export function WizardPage({ token, profile, onProfileUpdate }: WizardPageProps)
               <span>Back</span>
             </Button>
 
+            {/* The date-of-birth problem already shows under its field. */}
+            {currentProblem && currentProblem !== dobHint ? (
+              <span data-testid="wizard-save-hint" className="text-xs text-brand-muted">
+                {currentProblem}
+              </span>
+            ) : null}
             <Button
               type="button"
-              disabled={loading}
+              disabled={loading || currentProblem !== null}
               data-testid="wizard-save"
               onClick={() => void saveCurrentStep()}
               className="gap-2 px-8"

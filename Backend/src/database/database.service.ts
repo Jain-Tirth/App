@@ -8,6 +8,20 @@ import { Pool, QueryResult, QueryResultRow } from 'pg';
 import { env } from '../config/env';
 import type { DatabaseClient } from './database.types';
 
+/**
+ * Pool policy. Opening a Postgres connection is the slow part of a request burst
+ * (TLS and SCRAM in production, port forwarding into Docker locally), and the
+ * test reports traced every "timeout exceeded when trying to connect" to bursts
+ * against an empty pool. So a few connections stay open between bursts, they
+ * are opened at boot, and idle ones live longer before the pool closes them.
+ */
+export const DB_POOL = {
+  max: 20,
+  min: 4,
+  idleTimeoutMillis: 300_000,
+  connectionTimeoutMillis: 10_000,
+} as const;
+
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DatabaseService.name);
@@ -18,9 +32,8 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
     this.pool = new Pool({
       connectionString,
-      max: 20,
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 10000,
+      ...DB_POOL,
+      keepAlive: true,
     });
 
     this.pool.on('error', (err) => {
@@ -30,8 +43,11 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleInit() {
     try {
-      const client = await this.pool.connect();
-      client.release();
+      // Open the warm minimum together so the first burst of requests finds them ready.
+      const clients = await Promise.all(
+        Array.from({ length: DB_POOL.min }, () => this.pool.connect()),
+      );
+      clients.forEach((client) => client.release());
       this.logger.log('Connected to PostgreSQL successfully.');
     } catch (error) {
       this.logger.warn(

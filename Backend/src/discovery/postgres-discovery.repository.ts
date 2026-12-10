@@ -1,3 +1,4 @@
+import { ExperimentsService } from '../experiments/experiments.service';
 import { Inject, Injectable } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service';
 import {
@@ -5,6 +6,7 @@ import {
   buildRecommendationInsert,
   buildRecommendationRead,
   buildSearchQuery,
+  type RecommendationOrder,
 } from './discovery-queries';
 import type {
   AgeMinimums,
@@ -43,7 +45,10 @@ export class PostgresDiscoveryRepository implements DiscoveryRepository {
         [`daily-recommendations:${callerId}`],
       );
 
-      const insert = buildRecommendationInsert(callerId, ageMinimums, count);
+      // A running ranking experiment decides the order for this member (assigned on first use).
+      const variant = await ExperimentsService.assign(client, 'ranking', callerId);
+      const order: RecommendationOrder = variant === 'newest' || variant === 'complete' ? variant : 'random';
+      const insert = buildRecommendationInsert(callerId, ageMinimums, count, order);
       await client.query(insert.text, insert.values);
 
       const read = buildRecommendationRead(callerId, ageMinimums);

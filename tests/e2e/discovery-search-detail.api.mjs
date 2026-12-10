@@ -340,7 +340,7 @@ export async function run({ baseUrl, database }) {
     const bs = await call(baseUrl, 'GET', `/profiles/${BSref}`, { token: blockedSelf.token });
     const bodies = new Set(Object.values(results).map(norm));
     const all404 = Object.values(results).every((r) => r.status === 404 && r.body?.code === 'PROFILE_NOT_FOUND');
-    add('AC6-blocked-self-lookup', bs.status === 404 && norm(bs) === [...bodies][0], `blocked member (accountStatus=blocked, review=approved) looks up own ref -> ${bs.status} ${bs.text.slice(0, 160)}`);
+    add('AC6-blocked-self-lookup', bs.status === 401 && bs.body?.code === 'UNAUTHORIZED', `blocked member (accountStatus=blocked, review=approved) looks up own ref -> ${bs.status} ${bs.text.slice(0, 160)}`);
     return [all404 && bodies.size === 1, `statuses=${JSON.stringify(Object.fromEntries(Object.entries(results).map(([k, r]) => [k, r.status])))}; distinct bodies (requestId ignored)=${bodies.size}: ${[...bodies][0]}`];
   });
   await check('AC6-profile-view-once-per-day', async () => {

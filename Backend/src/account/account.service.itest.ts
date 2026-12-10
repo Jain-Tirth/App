@@ -3,6 +3,8 @@ import { Pool } from 'pg';
 import * as bcrypt from 'bcrypt';
 import { JwtStrategy } from '../auth/strategies/jwt.strategy';
 import { PostgresDiscoveryRepository } from '../discovery/postgres-discovery.repository';
+import { NotificationsService } from '../notifications/notifications.service';
+import { PostgresNotificationsRepository } from '../notifications/postgres-notifications.repository';
 import { AccountPurgeService } from './account-purge.service';
 import { AccountService } from './account.service';
 import { PostgresAccountRepository } from './postgres-account.repository';
@@ -45,7 +47,10 @@ const AGES = { male: 21, female: 18 };
 
 let now = new Date();
 const clock = () => now;
-const accounts = new PostgresAccountRepository(db as any);
+const accounts = new PostgresAccountRepository(
+  db as any,
+  new NotificationsService(new PostgresNotificationsRepository(db as any), clock),
+);
 const stepUp = new StepUpService(new PostgresStepUpRepository(db as any), CONFIG, clock);
 const service = new AccountService(accounts, stepUp, CONFIG, clock);
 const removedKeys: string[] = [];
@@ -418,7 +423,7 @@ describe('deletion and purge', () => {
     );
     await pool.query(`INSERT INTO "ShortlistProfiles" ("listId", "targetId") VALUES ($1, $2)`, [theirs.rows[0].id, member.userId]);
     const conversation = await pool.query(
-      `INSERT INTO "Conversations" ("user1Id", "user2Id") VALUES ($1, $2) RETURNING "id"`,
+      `INSERT INTO "Conversations" ("user1Id", "user2Id") VALUES (LEAST($1::uuid, $2::uuid), GREATEST($1::uuid, $2::uuid)) RETURNING "id"`,
       [member.userId, other.userId],
     );
     await pool.query(

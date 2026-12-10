@@ -1,4 +1,32 @@
 import type {
+  TicketStatus,
+  BiodataOptions,
+  Horoscope,
+  HoroscopeInput,
+  HoroscopeMatch,
+  CouponQuote,
+  MyReferrals,
+  EliteMe,
+  EventMember,
+  IncomingCall,
+  LiveEvent,
+  RoomToken,
+  VideoCall,
+  MySuccessStory,
+  NewSuccessStory,
+  OwnershipStart,
+  OwnershipStarted,
+  OwnershipStatus,
+  PublicSuccessStory,
+  SuccessStoryStatus,
+  JanampatriLink,
+  JanampatriTicket,
+  ViewedHoroscope,
+  SupportMessage,
+  SupportTicket,
+  TicketCategory,
+  SavedSearch,
+  ViewersResponse,
   AccountSettingsResponse,
   DeleteRequestAccepted,
   ExportRequestAccepted,
@@ -11,12 +39,21 @@ import type {
   KycUploadTicket,
   KycVerification,
   LoginResponse,
+  AppNotification,
+  ChatMessage,
+  Conversation,
+  ConversationStatus,
+  ReportReason,
+  NotificationChannel,
+  NotificationPreferences,
+  QuietHours,
   DiscoveryCard,
   DiscoverySearchResponse,
   InterestListResponse,
   InterestStatus,
   InterestView,
   ProfileDetail,
+  ProfileChecklist,
   ProfileResponse,
   RecordedConsent,
   RegisterPayload,
@@ -24,8 +61,15 @@ import type {
   Shortlist,
   ShortlistProfilePage,
   VerifyOtpResponse,
+  Invoice,
+  InvoiceSummary,
+  MyEntitlements,
+  OrderTicket,
+  PaymentProof,
+  PlanCatalogue,
 } from './types';
 import { env } from './config/env';
+import { APP_VERSION } from './config/version';
 import { ApiError } from './apiError';
 import { buildSearchParams } from './lib/discovery';
 import { readScheduledPurgeAt, type SettingsPatch } from './lib/accountSettings';
@@ -155,6 +199,9 @@ export async function request<T>(
       ...init,
       headers: {
         'Content-Type': 'application/json',
+        // Lets the server ask a build that is too old to update (minimum-version gate).
+        'X-App-Platform': 'web',
+        'X-App-Version': APP_VERSION,
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...((headers as Record<string, string> | undefined) ?? {}),
       },
@@ -181,6 +228,13 @@ export async function request<T>(
     });
   }
   return parsed.value as T;
+}
+
+/** Fetches a binary document (the biodata PDF) with the member's token; errors are the same envelope as JSON calls. */
+export async function requestBlob(path: string, token: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Blob> {
+  const response = await send(`${env.apiBaseUrl}${path}`, { headers: { Authorization: `Bearer ${token}` } }, timeoutMs);
+  if (!response.ok) throw reactToError(toApiError(response, await response.text()));
+  return response.blob();
 }
 
 /**
@@ -233,11 +287,290 @@ export const api = {
       ...json({ countryCode, mobileNumber }),
     });
   },
-  verifyOtp(countryCode: string, mobileNumber: string, otpCode: string, otpToken?: string) {
+  verifyOtp(countryCode: string, mobileNumber: string, otpCode: string, otpToken: string) {
     return request<VerifyOtpResponse>('/auth/otp/verify', {
       method: 'POST',
       ...json({ countryCode, mobileNumber, otpCode, otpToken }),
     });
+  },
+  /** Ends this device's server session (clears the stored refresh token). */
+  logout(token: string) {
+    return request<{ message: string }>('/auth/logout', { method: 'POST' }, token);
+  },
+  getChecklist(token: string) {
+    return request<ProfileChecklist>('/profiles/me/checklist', {}, token);
+  },
+  getNotifications(token: string) {
+    return request<{ items: AppNotification[] }>('/notifications', {}, token);
+  },
+  getUnreadNotificationCount(token: string) {
+    return request<{ count: number }>('/notifications/unread-count', {}, token);
+  },
+  markAllNotificationsRead(token: string) {
+    return request<{ updated: number }>('/notifications/read-all', { method: 'POST' }, token);
+  },
+  markNotificationRead(token: string, id: string) {
+    return request<{ ok: true }>(
+      `/notifications/${encodeURIComponent(id)}/read`,
+      { method: 'POST' },
+      token,
+    );
+  },
+  getEntitlements(token: string) {
+    return request<MyEntitlements>('/entitlements/me', {}, token);
+  },
+  getPlans(token: string) {
+    return request<PlanCatalogue>('/billing/plans', {}, token);
+  },
+  createOrder(token: string, planPriceId: string, gstin?: string, couponCode?: string) {
+    return request<OrderTicket>(
+      '/billing/orders',
+      { method: 'POST', ...json({ planPriceId, ...(gstin ? { gstin } : {}), ...(couponCode ? { couponCode } : {}) }) },
+      token,
+    );
+  },
+  checkCoupon(token: string, planPriceId: string, code: string) {
+    return request<CouponQuote>('/billing/coupons/check', { method: 'POST', ...json({ planPriceId, code }) }, token);
+  },
+  myReferrals(token: string) {
+    return request<MyReferrals>('/referrals/me', {}, token);
+  },
+  recordReferralVisit(code: string) {
+    return request<void>('/referrals/visits', { method: 'POST', ...json({ code }) });
+  },
+  mySuccessStories(token: string) {
+    return request<{ items: MySuccessStory[] }>('/success-stories/mine', {}, token);
+  },
+  submitSuccessStory(token: string, story: NewSuccessStory) {
+    return request<{ id: string; status: SuccessStoryStatus }>('/success-stories', { method: 'POST', ...json(story) }, token);
+  },
+  answerSuccessStory(token: string, id: string, action: 'consent' | 'decline' | 'withdraw') {
+    return request<{ id: string; status: SuccessStoryStatus }>(`/success-stories/${encodeURIComponent(id)}/${action}`, { method: 'POST' }, token);
+  },
+  publicSuccessStories() {
+    return request<{ items: PublicSuccessStory[] }>('/public/success-stories');
+  },
+  ownershipStatus(token: string) {
+    return request<OwnershipStatus>('/account/ownership-transfer', {}, token);
+  },
+  startOwnershipTransfer(token: string, body: OwnershipStart) {
+    return request<OwnershipStarted>('/account/ownership-transfer', { method: 'POST', ...json(body) }, token);
+  },
+  cancelOwnershipTransfer(token: string) {
+    return request<void>('/account/ownership-transfer', { method: 'DELETE' }, token);
+  },
+  acceptOwnershipTransfer(body: { transferId: string; code: string; newPassword: string }) {
+    return request<{ message: string; email: string }>('/ownership-transfer/accept', { method: 'POST', ...json(body) });
+  },
+  verifyPayment(token: string, proof: PaymentProof) {
+    return request<{ status: 'paid'; alreadyApplied: boolean; membership: { planCode: string; startsAt: string; endsAt: string } }>(
+      '/billing/verify',
+      { method: 'POST', ...json(proof) },
+      token,
+    );
+  },
+  /** Development only (fake payment provider). */
+  simulatePayment(token: string, orderId: string) {
+    return request<PaymentProof>('/billing/dev/simulate-payment', { method: 'POST', ...json({ orderId }) }, token);
+  },
+  listInvoices(token: string) {
+    return request<{ items: InvoiceSummary[] }>('/billing/invoices', {}, token);
+  },
+  getInvoice(token: string, id: string) {
+    return request<Invoice>(`/billing/invoices/${encodeURIComponent(id)}`, {}, token);
+  },
+  cancelMembership(token: string) {
+    return request<{ status: 'cancelled'; endsAt: string }>('/billing/membership/cancel', { method: 'POST' }, token);
+  },
+  getHoroscope(token: string) {
+    return request<Horoscope>('/profiles/me/horoscope', {}, token);
+  },
+  saveHoroscope(token: string, input: HoroscopeInput) {
+    return request<Horoscope>('/profiles/me/horoscope', { method: 'PUT', ...json(input) }, token);
+  },
+  viewHoroscope(token: string, profileRef: string) {
+    return request<ViewedHoroscope>(`/profiles/${encodeURIComponent(profileRef)}/horoscope`, {}, token);
+  },
+  matchHoroscope(token: string, profileRef: string) {
+    return request<HoroscopeMatch>(`/profiles/${encodeURIComponent(profileRef)}/horoscope/match`, {}, token);
+  },
+  requestJanampatriUpload(token: string, payload: { contentType: string; sizeBytes: number }) {
+    return request<JanampatriTicket>('/profiles/me/horoscope/janampatri/uploads', { method: 'POST', ...json(payload) }, token);
+  },
+  completeJanampatriUpload(token: string, checksum: string) {
+    return request<Horoscope>('/profiles/me/horoscope/janampatri/complete', { method: 'POST', ...json({ checksum }) }, token);
+  },
+  ownJanampatri(token: string) {
+    return request<JanampatriLink>('/profiles/me/horoscope/janampatri', {}, token);
+  },
+  removeJanampatri(token: string) {
+    return request<void>('/profiles/me/horoscope/janampatri', { method: 'DELETE' }, token);
+  },
+  viewJanampatri(token: string, profileRef: string) {
+    return request<JanampatriLink>(`/profiles/${encodeURIComponent(profileRef)}/horoscope/janampatri`, {}, token);
+  },
+  getBiodataPreferences(token: string) {
+    return request<BiodataOptions>('/biodata/preferences', {}, token);
+  },
+  saveBiodataPreferences(token: string, options: Partial<BiodataOptions>) {
+    return request<BiodataOptions>('/biodata/preferences', { method: 'PUT', ...json(options) }, token);
+  },
+  biodataPdf(token: string, options: BiodataOptions, download = false) {
+    const query = new URLSearchParams({ template: options.template, language: options.language, includeContact: String(options.includeContact) });
+    if (download) query.set('download', 'true');
+    return requestBlob(`/biodata/me/pdf?${query.toString()}`, token);
+  },
+  createBiodataLink(token: string, options: BiodataOptions) {
+    return request<{ token: string; expiresAt: string }>('/biodata/share', { method: 'POST', ...json(options) }, token);
+  },
+  listConversations(token: string, cursor?: string) {
+    const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : '';
+    return request<{ items: Conversation[]; nextCursor: string | null }>(`/chat/conversations${query}`, {}, token);
+  },
+  openConversation(token: string, profileRef: string) {
+    return request<Conversation>('/chat/conversations', { method: 'POST', ...json({ profileRef }) }, token);
+  },
+  getConversation(token: string, id: string) {
+    return request<Conversation>(`/chat/conversations/${encodeURIComponent(id)}`, {}, token);
+  },
+  getMessages(token: string, id: string, cursor: { before?: string; after?: string } = {}) {
+    const params = new URLSearchParams();
+    if (cursor.before) params.set('before', cursor.before);
+    if (cursor.after) params.set('after', cursor.after);
+    const query = params.toString();
+    return request<{ items: ChatMessage[]; hasMore: boolean }>(
+      `/chat/conversations/${encodeURIComponent(id)}/messages${query ? `?${query}` : ''}`,
+      {},
+      token,
+    );
+  },
+  sendMessage(token: string, id: string, body: { clientMessageId: string; content: string; confirmContact?: boolean }) {
+    return request<ChatMessage>(`/chat/conversations/${encodeURIComponent(id)}/messages`, { method: 'POST', ...json(body) }, token);
+  },
+  markConversationRead(token: string, id: string, upToMessageId?: string) {
+    return request<{ updated: number; readAt: string }>(
+      `/chat/conversations/${encodeURIComponent(id)}/read`,
+      { method: 'POST', ...json(upToMessageId ? { upToMessageId } : {}) },
+      token,
+    );
+  },
+  deleteMessage(token: string, messageId: string) {
+    return request<void>(`/chat/messages/${encodeURIComponent(messageId)}`, { method: 'DELETE' }, token);
+  },
+  reportConversation(token: string, id: string, body: { reasonCode: ReportReason; details?: string; messageIds?: string[] }) {
+    return request<{ reportId: string; status: ConversationStatus }>(
+      `/chat/conversations/${encodeURIComponent(id)}/report`,
+      { method: 'POST', ...json(body) },
+      token,
+    );
+  },
+  blockMember(token: string, profileRef: string) {
+    return request<{ blocked: true }>('/blocks', { method: 'POST', ...json({ profileRef }) }, token);
+  },
+  unblockMember(token: string, profileRef: string) {
+    return request<{ blocked: false }>(`/blocks/${encodeURIComponent(profileRef)}`, { method: 'DELETE' }, token);
+  },
+  listBlocks(token: string) {
+    return request<{ items: Array<{ profileRef: string; firstName: string; blockedAt: string }> }>('/blocks', {}, token);
+  },
+  getPushConfig(token: string) {
+    return request<{ enabled: boolean; publicKey: string | null }>('/push/config', {}, token);
+  },
+  subscribePush(token: string, body: { endpoint: string; keys: { p256dh: string; auth: string } }) {
+    return request<{ id: string }>('/push/subscriptions', { method: 'POST', ...json(body) }, token);
+  },
+  unsubscribePush(token: string, endpoint: string) {
+    return request<void>('/push/subscriptions', { method: 'DELETE', ...json({ endpoint }) }, token);
+  },
+  getNotificationPreferences(token: string) {
+    return request<NotificationPreferences>('/notifications/preferences', {}, token);
+  },
+  updateNotificationPreferences(
+    token: string,
+    body: {
+      preferences?: Array<{ code: string; channel: NotificationChannel; enabled: boolean }>;
+      quietHours?: QuietHours;
+    },
+  ) {
+    return request<NotificationPreferences>('/notifications/preferences', {
+      method: 'PUT',
+      ...json(body),
+    }, token);
+  },
+  eliteMe(token: string) {
+    return request<EliteMe>('/elite/me', {}, token);
+  },
+  answerIntroduction(token: string, id: string, accept: boolean) {
+    return request<{ id: string; status: string }>(`/elite/introductions/${encodeURIComponent(id)}/${accept ? 'accept' : 'decline'}`, { method: 'POST' }, token);
+  },
+  revertContactChange(token: string) {
+    return request<{ message: string }>('/account/contact-change/revert', { method: 'POST', ...json({ token }) });
+  },
+  videoStatus(token: string) {
+    return request<{ enabled: boolean; provider: 'agora' | 'dev'; ringSeconds: number }>('/video/status', {}, token);
+  },
+  startCall(token: string, conversationId: string, mode: 'video' | 'audio') {
+    return request<{ call: VideoCall; room: RoomToken }>('/video/calls', { method: 'POST', ...json({ conversationId, mode }) }, token);
+  },
+  incomingCalls(token: string) {
+    return request<{ items: IncomingCall[] }>('/video/calls/incoming', {}, token);
+  },
+  getCall(token: string, id: string) {
+    return request<VideoCall>(`/video/calls/${encodeURIComponent(id)}`, {}, token);
+  },
+  answerCall(token: string, id: string, accept: boolean) {
+    return request<{ call: VideoCall; room: RoomToken } | VideoCall>(`/video/calls/${encodeURIComponent(id)}/${accept ? 'accept' : 'decline'}`, { method: 'POST' }, token);
+  },
+  endCall(token: string, id: string, ringing: boolean) {
+    return request<VideoCall>(`/video/calls/${encodeURIComponent(id)}/${ringing ? 'cancel' : 'end'}`, { method: 'POST' }, token);
+  },
+  callToken(token: string, id: string) {
+    return request<RoomToken>(`/video/calls/${encodeURIComponent(id)}/token`, { method: 'POST' }, token);
+  },
+  reportCall(token: string, id: string, input: { reasonCode: ReportReason; details?: string }) {
+    return request<{ reportId: string; callEnded: boolean }>(`/video/calls/${encodeURIComponent(id)}/report`, { method: 'POST', ...json(input) }, token);
+  },
+  liveEvents(token: string) {
+    return request<{ enabled: boolean; items: LiveEvent[] }>('/events', {}, token);
+  },
+  registerForEvent(token: string, id: string, register: boolean) {
+    return request<{ registered: boolean }>(`/events/${encodeURIComponent(id)}/register`, { method: register ? 'POST' : 'DELETE' }, token);
+  },
+  eventGallery(token: string, id: string) {
+    return request<{ items: EventMember[] }>(`/events/${encodeURIComponent(id)}/gallery`, {}, token);
+  },
+  eventToken(token: string, id: string) {
+    return request<RoomToken>(`/events/${encodeURIComponent(id)}/token`, { method: 'POST' }, token);
+  },
+  reportEventMember(token: string, id: string, input: { profileRef: string; reasonCode: ReportReason; details?: string }) {
+    return request<{ reportId: string }>(`/events/${encodeURIComponent(id)}/report`, { method: 'POST', ...json(input) }, token);
+  },
+  myExperiments(token: string) {
+    return request<{ assignments: { ranking?: string; paywall?: string } }>('/experiments/me', {}, token);
+  },
+  recordEvent(token: string, name: string, props?: Record<string, string | number | boolean>) {
+    return request<void>('/analytics/events', { method: 'POST', ...json({ name, ...(props ? { props } : {}) }) }, token);
+  },
+  mobileLoginStatus() {
+    return request<{ enabled: boolean }>('/auth/login/otp/status');
+  },
+  requestMobileLogin(mobileNumber: string) {
+    return request<{ message: string; expiresInMinutes: number; code?: string }>('/auth/login/otp/request', {
+      method: 'POST',
+      ...json({ countryCode: '+91', mobileNumber }),
+    });
+  },
+  verifyMobileLogin(mobileNumber: string, code: string) {
+    return request<LoginResponse>('/auth/login/otp/verify', { method: 'POST', ...json({ countryCode: '+91', mobileNumber, code }) });
+  },
+  emailVerificationStatus(token: string) {
+    return request<{ email: string | null; verified: boolean }>('/auth/email/verification', {}, token);
+  },
+  requestEmailVerification(token: string) {
+    return request<{ sentTo: string; expiresInMinutes: number; code?: string }>('/auth/email/verification', { method: 'POST' }, token);
+  },
+  verifyEmail(token: string, code: string) {
+    return request<{ verified: true }>('/auth/email/verify', { method: 'POST', ...json({ code }) }, token);
   },
   login(email: string, password: string) {
     return request<LoginResponse>('/auth/login', {
@@ -267,6 +600,43 @@ export const api = {
   discoverySearch(token: string, query: Record<string, unknown>) {
     const qs = buildSearchParams(query).toString();
     return request<DiscoverySearchResponse>(`/discovery/search${qs ? `?${qs}` : ''}`, {}, token);
+  },
+  createTicket(token: string, input: { category: TicketCategory; subject: string; message: string }) {
+    return request<SupportTicket>('/support/tickets', { method: 'POST', ...json(input) }, token);
+  },
+  listTickets(token: string) {
+    return request<{ items: SupportTicket[] }>('/support/tickets', {}, token);
+  },
+  getTicket(token: string, id: string) {
+    return request<SupportTicket & { messages: SupportMessage[] }>(`/support/tickets/${encodeURIComponent(id)}`, {}, token);
+  },
+  replyTicket(token: string, id: string, message: string) {
+    return request<{ status: TicketStatus }>(`/support/tickets/${encodeURIComponent(id)}/replies`, { method: 'POST', ...json({ message }) }, token);
+  },
+  closeTicket(token: string, id: string) {
+    return request<{ status: TicketStatus }>(`/support/tickets/${encodeURIComponent(id)}/close`, { method: 'POST' }, token);
+  },
+  advancedSearch(token: string, query: string) {
+    return request<DiscoverySearchResponse>(`/discovery/advanced-search${query ? `?${query}` : ''}`, {}, token);
+  },
+  getViewers(token: string) {
+    return request<ViewersResponse>('/discovery/viewers', {}, token);
+  },
+  listSavedSearches(token: string) {
+    return request<{ items: SavedSearch[] }>('/discovery/saved-searches', {}, token);
+  },
+  saveSearch(token: string, name: string, filters: Record<string, string | number | boolean>) {
+    return request<SavedSearch>('/discovery/saved-searches', { method: 'POST', ...json({ name, filters }) }, token);
+  },
+  deleteSavedSearch(token: string, id: string) {
+    return request<void>(`/discovery/saved-searches/${encodeURIComponent(id)}`, { method: 'DELETE' }, token);
+  },
+  runSavedSearch(token: string, id: string, options: { onlyNew?: boolean; cursor?: string } = {}) {
+    const params = new URLSearchParams();
+    if (options.onlyNew) params.set('onlyNew', 'true');
+    if (options.cursor) params.set('cursor', options.cursor);
+    const qs = params.toString();
+    return request<DiscoverySearchResponse>(`/discovery/saved-searches/${encodeURIComponent(id)}/results${qs ? `?${qs}` : ''}`, {}, token);
   },
   getProfileDetail(token: string, profileRef: string) {
     return request<ProfileDetail>(`/profiles/${encodeURIComponent(profileRef)}`, {}, token);
@@ -450,7 +820,6 @@ export const api = {
       sizeBytes: number;
       fileName: string;
       documentType?: KycDocumentType;
-      idNumber?: string;
     },
   ) {
     return request<KycUploadTicket>(

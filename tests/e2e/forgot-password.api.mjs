@@ -7,7 +7,7 @@
  * to prove the fail-closed 503. The harness `baseUrl` instance is not used.
  *   dev        :3103  NODE_ENV=development (dev sender returns `resetCode` for a real account)
  *   staging    :3104  NODE_ENV=staging     (no sender)
- *   production :3105  NODE_ENV=production  (no sender; dummy s3 credentials, the S3 client is never called)
+ *   production :3105  NODE_ENV=production  (dev mail sender; must refuse to boot, so no reset can run without a real sender)
  * Every scenario uses its own X-Forwarded-For value so the 20-per-IP-per-hour limit is not shared.
  * Everything runs sequentially (known pg pool timeout risk with bursts).
  */
@@ -36,11 +36,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function startApp(port, nodeEnv, logSink) {
   const extra = nodeEnv === 'production'
-    ? { STORAGE_PROVIDER: 's3', AWS_ACCESS_KEY_ID: 'AKIAE2EDUMMY', AWS_SECRET_ACCESS_KEY: 'e2e-dummy-secret', AWS_S3_BUCKET_DOCUMENTS: 'e2e-dummy-docs', AWS_S3_BUCKET_PHOTOS: 'e2e-dummy-photos' }
+    ? {
+        STORAGE_PROVIDER: 's3', AWS_ACCESS_KEY_ID: 'AKIAE2EDUMMY', AWS_SECRET_ACCESS_KEY: 'e2e-dummy-secret', AWS_S3_BUCKET_DOCUMENTS: 'e2e-dummy-docs', AWS_S3_BUCKET_PHOTOS: 'e2e-dummy-photos',
+        // Every other production guard satisfied without a network provider, so MAIL_PROVIDER=dev is the only thing refused.
+        MAIL_PROVIDER: 'dev', PUSH_PROVIDER: 'none', SMS_PROVIDER: 'none', PAYMENT_PROVIDER: 'none',
+      }
     : { STORAGE_PROVIDER: 'fake' };
   const child = spawn(process.execPath, ['dist/main.js'], {
     cwd: BACKEND_DIR,
-    env: { ...process.env, ...SECRETS, ...extra, DATABASE_URL: TEST_DB, PORT: String(port), NODE_ENV: nodeEnv, KYC_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64') },
+    env: { ...process.env, ...SECRETS, ...extra, DATABASE_URL: TEST_DB, PORT: String(port), NODE_ENV: nodeEnv, KYC_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'), TRUST_PROXY_HOPS: '1', PAYMENT_PROVIDER: 'none' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.on('data', (c) => { logSink.text += c.toString(); });
@@ -207,8 +211,25 @@ export async function run({ database }) {
     });
   }
 
-  // staging + production: fail closed
-  for (const [nodeEnv, port, sink] of [['staging', 3104, stgLog], ['production', 3105, prodLog]]) {
+  // production: without a real mail sender the app refuses to start, so a reset can never run there unsent.
+  // (Story 11 first proved a 503 at request time; a later rule moved the guard to boot, which is stricter.)
+  await check('AC1-production-refuses-to-boot-without-a-mail-sender', async () => {
+    const app = startApp(3105, 'production', prodLog);
+    const exitCode = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), 30000);
+      app.child.once('exit', (code) => { clearTimeout(timer); resolve(code); });
+    });
+    await stopApp(app);
+    let reachable = false;
+    try { await fetch(`${app.base}/consents/current`); reachable = true; } catch { /* nothing listening: expected */ }
+    const named = prodLog.text.includes('MAIL_PROVIDER: the dev mail sender is not allowed in production');
+    const onlyMail = !/(PUSH_PROVIDER|SMS_PROVIDER|PAYMENT_PROVIDER|STORAGE_PROVIDER):/.test(prodLog.text);
+    return [exitCode !== null && exitCode !== 0 && named && onlyMail && !reachable,
+      `exit=${exitCode}; refusal names MAIL_PROVIDER=${named}; no other guard tripped=${onlyMail}; port 3105 reachable=${reachable}`];
+  });
+
+  // staging: fail closed at request time
+  for (const [nodeEnv, port, sink] of [['staging', 3104, stgLog]]) {
     await check(`AC1-${nodeEnv}-mode-503-fail-closed`, async () => {
       const app = startApp(port, nodeEnv, sink);
       try {
@@ -583,7 +604,7 @@ export async function run({ database }) {
     await db(`update "Users" set "deletionRequestedAt"=now()-interval '31 days', "deletionScheduledPurgeAt"=now()-interval '1 second' where id=$1`, [p.id]);
     let r;
     for (let i = 1; i <= 3; i++) {
-      r = spawnSync('npm', ['--prefix', BACKEND_DIR, 'run', 'account:purge'], { env: { ...process.env, DATABASE_URL: TEST_DB }, encoding: 'utf8', shell: true });
+      r = spawnSync('npm', ['run', 'account:purge'], { cwd: BACKEND_DIR, env: { ...process.env, DATABASE_URL: TEST_DB }, encoding: 'utf8', shell: true });
       if (r.status === 0 || !/connection timeout|initial ping failed/i.test(r.stdout + r.stderr)) break;
     }
     const codesAfter = (await row(`select count(*)::int n from "PasswordResetCodes" where "userId"=$1`, [p.id])).n;
@@ -704,8 +725,14 @@ export async function run({ database }) {
     const seeded = (await row(`select count(*)::int n from "AccountAuditLog" where "eventType" like 'password_reset%'`)).n;
     const notes = [];
     let ok = true;
+    // Downs run newest first: undo the later migrations that widened the same check (SEC-36 contact changes, phase 3 ownership events) before
+    // this one, inside the same rolled-back transaction.
+    const laterDowns = ['1789663900000_contact-change-revert.sql', '1789663300000_ownership-audit-events.sql'].map(
+      (f) => readFileSync(path.join(BACKEND_DIR, 'migrations', f), 'utf8').split('-- Down Migration')[1],
+    );
     await db('BEGIN');
     try {
+      for (const later of laterDowns) await db(later);
       await db(downPart);
       const gone = !(await tableExists('PasswordResetCodes')) && !(await tableExists('PasswordResetRequests'));
       const def = await checkDef();

@@ -1,6 +1,7 @@
 import { SHELL_CACHE_PREFIX } from './cachePolicy';
 import { resetDirtyForms } from './dirtyForms';
 import { drafts } from './drafts';
+import { dropBrowserSubscription } from './pushSubscription';
 
 /** Deletes every Cache Storage cache the app does not own as its static shell (SEC-32). */
 export async function clearNonShellCaches(): Promise<void> {
@@ -17,4 +18,5 @@ export function clearPwaUserData(): void {
   resetDirtyForms();
   void drafts.clearAll().catch(() => undefined);
   void clearNonShellCaches().catch(() => undefined);
+  void dropBrowserSubscription().catch(() => undefined);
 }

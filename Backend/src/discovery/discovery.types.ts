@@ -1,3 +1,4 @@
+import type { AdvancedFilters } from './advanced-filters';
 import type { SearchPosition } from './search-cursor';
 
 export const SEARCH_FILTER_NAMES = [
@@ -53,6 +54,10 @@ export interface SearchCriteria {
   callerId: string;
   ageMinimums: AgeMinimums;
   filters: SearchFilters;
+  /** Prime filters; the caller (not this layer) has already checked the entitlement. */
+  advanced?: AdvancedFilters;
+  /** Only profiles created after this instant (a saved search's "new since you last looked"). */
+  createdAfter?: Date;
   after: SearchPosition | null;
   /** Rows to fetch: one more than the page size, to learn whether a next page exists. */
   fetch: number;

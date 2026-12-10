@@ -2,11 +2,16 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpStatus,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
+import { createHash, randomUUID } from 'node:crypto';
+import { hashRefreshToken, refreshTokenMatches } from './refresh-token-hash';
+import { assertLoginAllowed, clearLoginFailures, recordLoginFailure } from './login-throttle';
+import { ApiException } from '../common/api-error';
 import type { StringValue } from 'ms';
 import type { ClientRequestContext } from '../common/request-context';
 import { env } from '../config/env';
@@ -18,9 +23,13 @@ import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { RegisterDto } from './dto/register.dto';
 import { ResendOtpDto } from './dto/resend-otp.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
+import { maskEmail } from '../password-reset/dev-password-reset.sender';
 import { OtpService } from './otp.service';
+import { ReferralsService } from '../referrals/referrals.service';
 
 const BCRYPT_ROUNDS = 12;
+const OTP_MAX_FAILURES = 5;
+const OTP_SENDS_PER_HOUR = 5;
 
 interface DbUserRow {
   id: string;
@@ -97,6 +106,7 @@ export class AuthService {
           },
           client,
         );
+        await ReferralsService.attribute(client, createdUser.id, registerDto.referralCode);
 
         return createdUser;
       });
@@ -107,12 +117,15 @@ export class AuthService {
       throw error;
     }
 
+    await this.recordOtpSend(user.id);
     const otp = await this.otpService.issueOtp(user);
+    await this.otpService.deliver(user.email, otp.otpCode);
 
     return {
       message: 'Registration started. Verify the OTP to continue.',
       userId: user.id,
       mobile: user.mobile,
+      otpSentTo: maskEmail(user.email),
       otpToken: otp.otpToken,
       otpExpiresAt: otp.expiresAt,
       otpCode: this.includeOtpInResponse() ? otp.otpCode : undefined,
@@ -138,11 +151,14 @@ export class AuthService {
       throw new BadRequestException('This mobile number is already verified.');
     }
 
+    await this.recordOtpSend(user.id);
     const otp = await this.otpService.issueOtp(user);
+    await this.otpService.deliver(user.email, otp.otpCode);
 
     return {
       message: 'OTP resent successfully.',
       mobile: user.mobile,
+      otpSentTo: maskEmail(user.email),
       otpToken: otp.otpToken,
       otpExpiresAt: otp.expiresAt,
       otpCode: this.includeOtpInResponse() ? otp.otpCode : undefined,
@@ -164,14 +180,25 @@ export class AuthService {
       throw new BadRequestException('No account found for this mobile number.');
     }
 
-    // Verify stateless encrypted JWT token
-    if (verifyOtpDto.otpToken) {
-      this.otpService.verifyOtpToken(
-        verifyOtpDto.otpToken,
-        mobile,
-        verifyOtpDto.otpCode,
+    // The code is always checked against the token issued with it. Without
+    // this check any 4 digits would verify the number and sign the member in.
+    // Every try is counted per issued token BEFORE the code is checked, in one atomic statement, so a burst of parallel
+    // guesses cannot all slip past a read-then-write check: only the first five are ever evaluated (a correct code clears the count).
+    const tokenKey = createHash('sha256').update(verifyOtpDto.otpToken).digest('hex');
+    const tries = await this.db.query<{ failures: number }>(
+      `INSERT INTO "OtpVerifyFailures" ("tokenKey", "failures") VALUES ($1, 1)
+       ON CONFLICT ("tokenKey") DO UPDATE SET "failures" = "OtpVerifyFailures"."failures" + 1, "lastAt" = now()
+       RETURNING "failures"`,
+      [tokenKey],
+    );
+    if ((tries.rows[0]?.failures ?? 1) > OTP_MAX_FAILURES) {
+      throw new ApiException(
+        HttpStatus.TOO_MANY_REQUESTS,
+        'OTP_TOO_MANY_ATTEMPTS',
+        'Too many wrong codes. Ask for a new code.',
       );
     }
+    this.otpService.verifyOtpToken(verifyOtpDto.otpToken, mobile, verifyOtpDto.otpCode);
 
     // Call stored procedure/function to mark verified
     const verifiedUsers = await this.db.callFunction<DbUserRow>(
@@ -179,21 +206,17 @@ export class AuthService {
       [user.id],
     );
     const verifiedUser = verifiedUsers[0];
+    // The registration code is delivered by email, so entering it also proves the email address.
+    await this.db.query('UPDATE "Users" SET "emailVerified" = true WHERE "id" = $1', [verifiedUser.id]);
+    await this.db.query('DELETE FROM "OtpVerifyFailures" WHERE "tokenKey" = $1', [tokenKey]);
 
+    const native = verifyOtpDto.clientType === 'native';
     const tokens = await this.generateTokens(
       verifiedUser,
       await this.currentSessionVersion(verifiedUser.id),
+      native,
     );
-    const refreshTokenHash = await bcrypt.hash(
-      tokens.refreshToken,
-      BCRYPT_ROUNDS,
-    );
-
-    await this.db.callFunction('fn_save_user_session', [
-      verifiedUser.id,
-      refreshTokenHash,
-      this.getRefreshTokenExpiryDate(),
-    ]);
+    await this.saveSession(verifiedUser.id, hashRefreshToken(tokens.refreshToken), native);
 
     return {
       message: 'OTP verified successfully.',
@@ -204,12 +227,15 @@ export class AuthService {
 
   async login(loginDto: LoginDto) {
     const email = loginDto.email.trim().toLowerCase();
+    // Guessing is slowed down per account; unknown addresses count too, so the answer never reveals which exist.
+    await assertLoginAllowed(this.db, 'member', email);
     const user = await this.db.callFunctionSingle<DbUserWithSessionRow>(
       'fn_get_user_by_identifier',
       [email],
     );
 
     if (!user || !user.passwordHash) {
+      await recordLoginFailure(this.db, 'member', email);
       throw new UnauthorizedException('Invalid email or password.');
     }
 
@@ -219,9 +245,25 @@ export class AuthService {
     );
 
     if (!passwordMatches) {
+      await recordLoginFailure(this.db, 'member', email);
       throw new UnauthorizedException('Invalid email or password.');
     }
 
+    await clearLoginFailures(this.db, 'member', email);
+    return this.issueLoginSession(user, loginDto.clientType === 'native');
+  }
+
+  /**
+   * Signs in a member whose identity was already proven (password, or a one-time code to their mobile): the same
+   * account checks and session as password login.
+   */
+  async signInByIdentifier(identifier: string, native = false) {
+    const user = await this.db.callFunctionSingle<DbUserWithSessionRow>('fn_get_user_by_identifier', [identifier]);
+    if (!user) throw new UnauthorizedException('Invalid sign-in details.');
+    return this.issueLoginSession(user, native);
+  }
+
+  private async issueLoginSession(user: DbUserWithSessionRow, native: boolean) {
     if (!user.mobileVerified) {
       throw new ForbiddenException('Verify your mobile number before logging in.');
     }
@@ -240,17 +282,8 @@ export class AuthService {
       );
     }
 
-    const tokens = await this.generateTokens(user, user.sessionVersion);
-    const refreshTokenHash = await bcrypt.hash(
-      tokens.refreshToken,
-      BCRYPT_ROUNDS,
-    );
-
-    await this.db.callFunction('fn_save_user_session', [
-      user.id,
-      refreshTokenHash,
-      this.getRefreshTokenExpiryDate(),
-    ]);
+    const tokens = await this.generateTokens(user, user.sessionVersion, native);
+    await this.saveSession(user.id, hashRefreshToken(tokens.refreshToken), native);
 
     return {
       message: 'Login successful.',
@@ -273,11 +306,20 @@ export class AuthService {
       throw new UnauthorizedException('Invalid refresh token.');
     }
 
-    const session = await this.db.callFunctionSingle<{
-      userId: string;
-      refreshTokenHash: string;
-      refreshTokenExpiresAt: Date;
-    }>('fn_get_user_session', [payload.sub]);
+    // The token says which client it was issued to; that client's own session row is the one it must match.
+    const native = payload.client === 'native';
+    const session = native
+      ? (
+          await this.db.query<{ userId: string; refreshTokenHash: string; refreshTokenExpiresAt: Date }>(
+            'SELECT "userId", "refreshTokenHash", "refreshTokenExpiresAt" FROM "NativeSessions" WHERE "userId" = $1',
+            [payload.sub],
+          )
+        ).rows[0]
+      : await this.db.callFunctionSingle<{
+          userId: string;
+          refreshTokenHash: string;
+          refreshTokenExpiresAt: Date;
+        }>('fn_get_user_session', [payload.sub]);
 
     if (
       !session ||
@@ -288,7 +330,7 @@ export class AuthService {
       throw new UnauthorizedException('Refresh token has expired.');
     }
 
-    const tokenMatches = await bcrypt.compare(
+    const tokenMatches = await refreshTokenMatches(
       refreshTokenDto.refreshToken,
       session.refreshTokenHash,
     );
@@ -315,17 +357,8 @@ export class AuthService {
       throw new UnauthorizedException('Refresh token has been revoked.');
     }
 
-    const tokens = await this.generateTokens(user, user.sessionVersion);
-    const refreshTokenHash = await bcrypt.hash(
-      tokens.refreshToken,
-      BCRYPT_ROUNDS,
-    );
-
-    await this.db.callFunction('fn_save_user_session', [
-      user.id,
-      refreshTokenHash,
-      this.getRefreshTokenExpiryDate(),
-    ]);
+    const tokens = await this.generateTokens(user, user.sessionVersion, native);
+    await this.saveSession(user.id, hashRefreshToken(tokens.refreshToken), native);
 
     return {
       message: 'Token refreshed successfully.',
@@ -334,7 +367,9 @@ export class AuthService {
   }
 
   async logout(user: AuthenticatedUser) {
-    await this.db.callFunction('fn_clear_user_session', [user.sub]);
+    // Signing out of one app leaves the other signed in.
+    if (user.client === 'native') await this.db.query('DELETE FROM "NativeSessions" WHERE "userId" = $1', [user.sub]);
+    else await this.db.callFunction('fn_clear_user_session', [user.sub]);
 
     return {
       message: 'Logout successful.',
@@ -344,12 +379,14 @@ export class AuthService {
   private async generateTokens(
     user: { id: string; email: string; role?: Role },
     sessionVersion: number,
+    native = false,
   ): Promise<AuthTokens> {
     const payload: AuthTokenPayload = {
       sub: user.id,
       email: user.email,
       role: user.role ?? 'user',
       sv: sessionVersion,
+      ...(native ? { client: 'native' as const } : {}),
     };
 
     const [accessToken, refreshToken] = await Promise.all([
@@ -360,10 +397,25 @@ export class AuthService {
       this.jwtService.signAsync(payload, {
         secret: env.jwt.refreshSecret,
         expiresIn: env.jwt.refreshExpiresIn as StringValue,
+        // Two refresh tokens issued in the same second must still differ, so a rotated-away one never matches.
+        jwtid: randomUUID(),
       }),
     ]);
 
     return { accessToken, refreshToken };
+  }
+
+  /** Stores the newest refresh token hash for the website's session (UserSessions) or the phone app's (NativeSessions). */
+  private async saveSession(userId: string, refreshTokenHash: string, native: boolean): Promise<void> {
+    if (!native) {
+      await this.db.callFunction('fn_save_user_session', [userId, refreshTokenHash, this.getRefreshTokenExpiryDate()]);
+      return;
+    }
+    await this.db.query(
+      `INSERT INTO "NativeSessions" ("userId", "refreshTokenHash", "refreshTokenExpiresAt", "updatedAt") VALUES ($1, $2, $3, now())
+       ON CONFLICT ("userId") DO UPDATE SET "refreshTokenHash" = EXCLUDED."refreshTokenHash", "refreshTokenExpiresAt" = EXCLUDED."refreshTokenExpiresAt", "updatedAt" = now()`,
+      [userId, refreshTokenHash, this.getRefreshTokenExpiryDate()],
+    );
   }
 
   /** Only for callers without the member row at hand (OTP verification). */
@@ -397,6 +449,22 @@ export class AuthService {
       mobileVerified: user.mobileVerified,
       profileCreatedBy: user.profileCreatedBy ?? null,
     };
+  }
+
+  /** At most OTP_SENDS_PER_HOUR registration codes per member per hour, across register and resend. */
+  private async recordOtpSend(userId: string): Promise<void> {
+    const recent = await this.db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "OtpSendLog" WHERE "userId" = $1 AND "createdAt" > now() - interval '1 hour'`,
+      [userId],
+    );
+    if ((recent.rows[0]?.n ?? 0) >= OTP_SENDS_PER_HOUR) {
+      throw new ApiException(
+        HttpStatus.TOO_MANY_REQUESTS,
+        'OTP_RESEND_LIMIT',
+        'Too many codes requested. Please wait an hour and try again.',
+      );
+    }
+    await this.db.query('INSERT INTO "OtpSendLog" ("userId") VALUES ($1)', [userId]);
   }
 
   private includeOtpInResponse(): boolean {

@@ -8,6 +8,8 @@ import { ErrorNotice } from '../components/ErrorNotice';
 import { StepUpDialog } from '../components/StepUpDialog';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
+import { OwnershipSection } from '../components/OwnershipSection';
+import { EmailVerificationSection } from '../components/EmailVerificationSection';
 import { describeError, type FriendlyError } from '../errors/messages';
 import {
   DELETION_COOLING_OFF_DAYS,
@@ -357,6 +359,10 @@ export function SettingsPage({
               ) : null}
               <ErrorNotice error={downloadError} testId="export-download-error" />
             </Card>
+
+            <EmailVerificationSection token={token} />
+
+            <OwnershipSection token={token} />
 
             <Card className="space-y-3 border-brand-border bg-white p-6">
               <h2 className="font-serif text-lg font-bold">Sign out and delete</h2>

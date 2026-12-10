@@ -1,0 +1,13 @@
+- Remove reference id display when error is displayed to user.
+- disable button when any check(age check other such check) doesn't pass the validation in the application
+- Logout button never calls POST /auth/logout
+- logged in user should always be re-directed to Recommendation page
+- bursts of about 8 parallel authenticated requests from one member can return 500s. The error is a connection timeout in the auth strategy, with the pool at 20 connections and a 10 second timeout. Check whether production behaves like this test environment.
+- remove id number from KYC page
+- Currently no channel is setup for OTP sending.
+- Succcessfull login even when no otp verification occurred after registeration.
+- Increase progress bar only when previous screen has been filled instead of progressing current screen
+
+Changes provided by the Rohit bhai
+- show change in detail to other user like change in DOB
+- Give reminder to user when there profile is in-complete

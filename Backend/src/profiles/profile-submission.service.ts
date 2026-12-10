@@ -24,6 +24,13 @@ export interface SubmissionConsentGate {
   hasValidRequiredConsents(userId: string): Promise<boolean>;
 }
 
+/** What a member still has to do before the profile can be submitted. */
+export interface SubmissionChecklist {
+  status: ProfileReviewStatus;
+  /** Same item names as SUBMISSION_INCOMPLETE; empty when nothing is missing or the stage is past editing. */
+  missing: string[];
+}
+
 export interface SubmissionView {
   status: ProfileReviewStatus;
   submittedAt: string | null;
@@ -80,6 +87,35 @@ export class ProfileSubmissionService {
     });
 
     return this.view(outcome);
+  }
+
+  /**
+   * The items still missing for submission. Only a draft or needsChanges
+   * profile can be incomplete; any later status answers with an empty list.
+   */
+  async checklist(userId: string): Promise<SubmissionChecklist> {
+    const state = await this.repository.read(userId);
+
+    if (!state) {
+      throw new ApiException(HttpStatus.NOT_FOUND, 'USER_NOT_FOUND', 'Member account not found.');
+    }
+
+    const status = state.profileReviewStatus;
+
+    if (status !== 'draft' && status !== 'needsChanges') {
+      return { status, missing: [] };
+    }
+
+    const consentValid = await this.consents.hasValidRequiredConsents(userId);
+
+    return {
+      status,
+      missing: findMissingForSubmission(state.facts, {
+        consentValid,
+        now: this.clock(),
+        minimums: this.minimums,
+      }),
+    };
   }
 
   /** Submitted back to draft; the profile leaves the queue and the SLA clock clears. */

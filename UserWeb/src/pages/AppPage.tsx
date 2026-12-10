@@ -1,9 +1,12 @@
 import { useRef, useState } from 'react';
+import { EliteLink } from '../components/EliteLink';
+import { EventsLink } from '../components/EventsLink';
 import { Link, useNavigate } from 'react-router-dom';
 import type { ProfileResponse } from '../types';
 import { DiscoverySection } from '../components/DiscoverySection';
 import { InstallPrompt } from '../components/InstallPrompt';
 import { Logo } from '../components/Logo';
+import { NotificationBell } from '../components/NotificationBell';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import {
@@ -114,6 +117,81 @@ export function AppPage({ token, profile, onLogout }: AppPageProps) {
               size="sm"
               className="gap-1.5 text-xs border-brand-border hover:bg-brand-primary-soft hover:text-brand-primary"
             >
+              <Link to="/chat">Messages</Link>
+            </Button>
+
+            <Button
+              asChild
+              variant="outline"
+              size="sm"
+              className="gap-1.5 text-xs border-brand-border hover:bg-brand-primary-soft hover:text-brand-primary"
+            >
+              <Link to="/billing">Plan</Link>
+            </Button>
+
+            <Button
+              asChild
+              variant="outline"
+              size="sm"
+              className="gap-1.5 text-xs border-brand-border hover:bg-brand-primary-soft hover:text-brand-primary"
+            >
+              <Link to="/biodata">Biodata</Link>
+            </Button>
+
+            <Button
+              asChild
+              variant="outline"
+              size="sm"
+              className="gap-1.5 text-xs border-brand-border hover:bg-brand-primary-soft hover:text-brand-primary"
+            >
+              <Link to="/horoscope">Horoscope</Link>
+            </Button>
+
+            <Button
+              asChild
+              variant="outline"
+              size="sm"
+              className="gap-1.5 text-xs border-brand-border hover:bg-brand-primary-soft hover:text-brand-primary"
+            >
+              <Link to="/invite">Invite</Link>
+            </Button>
+
+            <Button
+              asChild
+              variant="outline"
+              size="sm"
+              className="gap-1.5 text-xs border-brand-border hover:bg-brand-primary-soft hover:text-brand-primary"
+            >
+              <Link to="/success-stories">Our story</Link>
+            </Button>
+
+            <EliteLink token={token} />
+            <EventsLink token={token} />
+
+            <Button
+              asChild
+              variant="outline"
+              size="sm"
+              className="gap-1.5 text-xs border-brand-border hover:bg-brand-primary-soft hover:text-brand-primary"
+            >
+              <Link to="/discover/more">More search</Link>
+            </Button>
+
+            <Button
+              asChild
+              variant="outline"
+              size="sm"
+              className="gap-1.5 text-xs border-brand-border hover:bg-brand-primary-soft hover:text-brand-primary"
+            >
+              <Link to="/support">Help</Link>
+            </Button>
+
+            <Button
+              asChild
+              variant="outline"
+              size="sm"
+              className="gap-1.5 text-xs border-brand-border hover:bg-brand-primary-soft hover:text-brand-primary"
+            >
               <Link to="/shortlists">Shortlists</Link>
             </Button>
 
@@ -125,6 +203,8 @@ export function AppPage({ token, profile, onLogout }: AppPageProps) {
             >
               <Link to="/settings">Settings</Link>
             </Button>
+
+            <NotificationBell token={token} />
 
             <Button
               variant="outline"
